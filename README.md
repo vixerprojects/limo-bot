@@ -1,147 +1,71 @@
-<div align="center">
+&lt;div align=&quot;center&quot;&gt;
 
-<img src="./IMG_9382_under_1MB.jpg" alt="Limo Bot Banner" width="360" style="border-radius: 18px;" />
+&lt;img src=&quot;./limo_bot_social_preview.jpg&quot; alt=&quot;Limo Bot Banner&quot; width=&quot;100%&quot; /&gt;
 
-✨ Limo Bot (Limo MD)
+# ✨ Limo Bot
 
-AI-Powered, Low-RAM, Cloud Direct-URL WhatsApp Bot
+**AI-Powered, Low-RAM, Cloud Direct-URL WhatsApp Bot**
 
-<p>
-<img src="https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js" />
-<img src="https://img.shields.io/badge/JavaScript-CommonJS-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black" alt="JavaScript" />
-<img src="https://img.shields.io/badge/Baileys-WhatsApp%20MD-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Baileys" />
-<img src="https://img.shields.io/badge/Gemini%20AI-2.5%20Flash-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Gemini AI" />
-<img src="https://img.shields.io/badge/Axios-HTTP%20Client-5A29E4?style=for-the-badge&logo=axios&logoColor=white" alt="Axios" />
-<img src="https://img.shields.io/badge/RAM-256MB%20Optimized-FF6F00?style=for-the-badge" alt="Low RAM" />
-</p>
+&lt;p&gt;
+  &lt;img src=&quot;https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&amp;logo=node.js&amp;logoColor=white&quot; alt=&quot;Node.js&quot; /&gt;
+  &lt;img src=&quot;https://img.shields.io/badge/JavaScript-CommonJS-F7DF1E?style=for-the-badge&amp;logo=javascript&amp;logoColor=black&quot; alt=&quot;JavaScript&quot; /&gt;
+  &lt;img src=&quot;https://img.shields.io/badge/Baileys-Multi--Device-25D366?style=for-the-badge&amp;logo=whatsapp&amp;logoColor=white&quot; alt=&quot;Baileys&quot; /&gt;
+  &lt;img src=&quot;https://img.shields.io/badge/Gemini%20AI-2.5%20Flash-4285F4?style=for-the-badge&amp;logo=google&amp;logoColor=white&quot; alt=&quot;Gemini AI&quot; /&gt;
+  &lt;img src=&quot;https://img.shields.io/badge/RAM-256MB%20Ready-FF6F00?style=for-the-badge&quot; alt=&quot;Low RAM&quot; /&gt;
+&lt;/p&gt;
 
-<p>
-<a href="#-features">Features</a> •
-<a href="#-commands">Commands</a> •
-<a href="#-project-structure">Structure</a> •
-<a href="#-setup--configuration">Setup</a> •
-<a href="#-deployment-tips">Deployment</a>
-</p>
+&lt;/div&gt;
 
-</div>
+---
 
-⚡ Features
+## ✨ Features
 
-Low RAM & CPU Architecture — Built specifically for free-tier hosts (Bot-Hosting 256 MB RAM / HeavenCloud 356 MB RAM) using Direct-URL pass-through and a concurrency-limited download queue (MAX_CONCURRENT_DL = 2).
+- 🤖 **Gemini AI Assistant** — Smart conversational replies in English & Sinhala, automatic DM replies, short memory cap, and instant `.autoai on/off` control.
+- 🔑 **Multi-Key Auto-Rotation** — Built-in lazy-loading key pool rotates across multiple Gemini and RapidAPI keys automatically with rate-limit cooldowns.
+- 📥 **Cloud Direct-URL Downloads** — Fast, low-RAM media and file downloads from YouTube, Spotify, Instagram, Facebook, TikTok, Threads, Reddit, Pinterest, MediaFire, Google Drive, Pixeldrain, and Catbox.
+- 🛡️ **Privacy & Auto Guards** — Recover view-once photos/videos, anti-delete message protection, anti-status saver, and owner control panel.
+- 🇱🇰 **Sri Lanka Info Suite** — Live news feeds (Hiru, Ada Derana, Lankadeepa), 2027 Poya days, public holidays, postal codes, mobile operator lookup, and NIC decoder.
+- 🛠️ **Everyday Utilities & Fun** — Weather, crypto prices, currency conversion, QR/barcodes, URL shortener, SSL/DNS/IP checks, RSS reader, timed reminders, jokes, and trivia quiz.
+- ⚡ **Ultra-Lightweight Hosting** — Zero extra bloat, concurrency-limited download queue (`MAX_CONCURRENT_DL = 2`), and clean mobile-friendly menus designed for iOS and Android WhatsApp.
 
-Smart Gemini AI + Auto-Reply — Auto-replies to incoming DMs by default (disable anytime with .autoai off), remembers short context safely (MAX_CHATS = 60 RAM cap), and responds warmly in English or Sinhala.
+> Type **`.menu`** in WhatsApp to browse all categories and commands anytime.
 
-Lazy-Loading Multi-Key Rotation — key_pool.js automatically rotates across comma-separated GEMINI_KEYS and RAPIDAPI_KEYS on quota/rate-limit errors (429/401/403) with automatic cooldowns.
+---
 
-Zero Extra Bloat — Most plugins (extras_all.js, extras_more.js, cloud_files.js) rely strictly on built-in Node.js modules (os, tls, crypto) and already-installed axios.
+## 🚀 Quick Setup
 
-Sri Lanka Local Info — Live RSS news (Hiru, Ada Derana, Lankadeepa), 2027 Poya days, public holidays, postal codes, mobile operator detection, and NIC decoding.
+1. **Install packages**
+   ```bash
+   npm install
+   ```
 
-Mobile-Friendly Menus — Clean emoji-titled dot-bullet menus optimized for iOS and Android WhatsApp (no broken box borders or hidden interactive buttons).
+2. **Add `config.env`** in the root folder:
+   ```env
+   GEMINI_KEYS=your_key_1,your_key_2
+   RAPIDAPI_KEYS=your_rapidapi_key_1,your_rapidapi_key_2
+   OWNER_NAME=Your Name
+   OWNER_NUMBER=947XXXXXXXX
+   ```
 
-🧰 Tech Stack & Languages
+3. **Start the bot**
+   ```bash
+   node index.js
+   ```
 
-Layer
+---
 
-Technology
+## ☁️ Hosting Notes
 
-Runtime & Language
+- Optimized for free-tier hosts like **Bot-Hosting** (`256 MB RAM`) and **HeavenCloud** (`356 MB RAM`).
+- Never run the same `auth_info/` session folder on two servers at the same time.
+- Keep `config.env`, `auth_info/`, and `cookies.txt` private (do not push them to GitHub).
 
-JavaScript (CommonJS), Node.js v18 – v24
+---
 
-WhatsApp Protocol
+## ⚠️ Disclaimer
 
-@whiskeysockets/baileys (Multi-Device)
+This project is an unofficial WhatsApp Multi-Device bot built for personal and educational use. Use it responsibly and follow WhatsApp's Terms of Service.
 
-AI Engine
-
-Google Gemini API (gemini-2.5-flash-lite / gemini-2.5-flash)
-
-HTTP & Parsing
-
-axios, Node built-in https, tls, os, lightweight regex RSS/OG parsers
-
-Media Support
-
-Direct-URL streaming, ffmpeg-static, optional yt-dlp / cookies.txt
-
-Storage
-
-Lightweight JSON (data/db.json)
-
-📋 Commands
-
-Default prefix: . (changeable in config.env). Type .menu for categories or .help 1 / .help 2 / .help 3 for full lists.
-
-📂 Category Shortcuts
-
-Command
-
-Description
-
-
-📁 Project Structure
-
-limo-bot/
-├── index.js                 # Main bot entry & command switch router
-├── cloud_menu.js            # Clean dot-bullet menus & Direct-URL queue
-├── cloud_files.js           # MediaFire, GDrive, Pixeldrain & Catbox DL
-├── extras_all.js            # Free-API & built-in utility commands (41 cmds)
-├── extras_more.js           # System, SL news/info, dev & reminders (28 cmds)
-├── gemini_v3.js             # Gemini AI chat + DM auto-reply + key rotation
-├── instagram.js             # IG, FB, Threads & Reddit downloader
-├── key_pool.js              # Lazy-loading API key rotation manager
-├── admin.js                 # Owner control panel
-├── config.env               # Environment variables & API keys
-├── data/
-│   └── db.json              # Persistent chat settings & reminders
-├── auth_info/               # WhatsApp session credentials (keep private!)
-└── IMG_9382_under_1MB.jpg   # README banner image
-
-
-🚀 Setup & Configuration
-
-Install dependencies
-
-npm install
-
-
-Create config.env in the project root:
-
-# Gemini AI (comma-separated for automatic key rotation)
-GEMINI_KEYS=your_gemini_key_1,your_gemini_key_2
-GEMINI_MODEL=gemini-2.5-flash-lite
-GEMINI_FALLBACK_MODELS=gemini-2.5-flash
-
-# RapidAPI (optional, comma-separated for rotation)
-RAPIDAPI_KEYS=your_rapidapi_key_1,your_rapidapi_key_2
-
-# Owner Info (for .owner command)
-OWNER_NAME=Your Name
-OWNER_NUMBER=947XXXXXXXX
-
-
-Run the bot
-
-node index.js
-
-
-☁️ Deployment Tips
-
-Low-RAM Hosting: Designed for free tiers like Bot-Hosting (256 MB RAM / 25% CPU) and HeavenCloud (356 MB RAM / 20% CPU).
-
-Session Safety: Never run the exact same auth_info/ session folder on two servers at the same time — it will disconnect WhatsApp.
-
-Keep Keys Private: Never commit config.env, auth_info/, or cookies.txt to a public GitHub repository. Add them to .gitignore.
-
-⚠️ Disclaimer
-
-This bot is an unofficial WhatsApp Multi-Device client built for personal and educational use. Use responsibly and follow WhatsApp's Terms of Service. Always respect copyright and privacy when downloading media or checking public records.
-
-<div align="center">
-<sub>Made with ❤️ • Powered by <b>Limo MD</b></sub>
-</div>
-
-## 📄 Disclaimer
-
-This bot is built for personal and educational use using the unofficial `@whiskeysockets/baileys` library. Do not use it for spam or automated abuse.
+&lt;div align=&quot;center&quot;&gt;
+  &lt;sub&gt;Powered by &lt;b&gt;Limo MD&lt;/b&gt;&lt;/sub&gt;
+&lt;/div&gt;
