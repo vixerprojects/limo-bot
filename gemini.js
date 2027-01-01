@@ -1,8 +1,42 @@
+const https = require('https');
 const axios = require('axios');
 
-const MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-const MAX_HISTORY = 6;
+const MAX_HISTORY = 4;
 const chatHistories = new Map();
+
+const MODELS = [
+  process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  ...(process.env.GEMINI_FALLBACK_MODELS || 'gemini-3.8-flash')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean)
+].filter((v, i, a) => a.indexOf(v) === i);
+
+const geminiClient = axios.create({
+  baseURL: 'https://generativelanguage.googleapis.com/v1beta/models',
+  timeout: 15000,
+  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 10 })
+});
+
+const QUICK_REPLIES = {
+  hi: 'Hey',
+  hello: 'Heyy',
+  hey: 'Hey! 😊',
+  kohomada: ' fine😊 how are you?',
+  mk: 'Nothing, are you?',
+  'oya kawda': 'Mn Limoo',
+  thanks: 'Welcome😊',
+  'thank you': 'You’re welcome🙌',
+  tnx: 'Welcome😊',
+  bye: 'Bye👋 Passe katha karamu.',
+  gm: 'Good Morning!',
+  gn: 'Good Night🌙'
+};
+
+function getQuickReply(text) {
+  const clean = text.trim().toLowerCase().replace(/[.!?]+$/g, '');
+  return QUICK_REPLIES[clean] || null;
+}
 
 function getHistory(jid) {
   if (!chatHistories.has(jid)) chatHistories.set(jid, []);
@@ -11,7 +45,7 @@ function getHistory(jid) {
 
 function pushHistory(jid, role, text) {
   const hist = getHistory(jid);
-  hist.push({ role, parts: [{ text: String(text).slice(0, 1000) }] });
+  hist.push({ role, parts: [{ text: String(text).slice(0, 400) }] });
   while (hist.length > MAX_HISTORY) hist.shift();
 }
 
@@ -22,56 +56,53 @@ async function askGemini(jid, prompt, botName = 'Limo Bot') {
   }
 
   pushHistory(jid, 'user', prompt);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
-
-  try {
-    const res = await axios.post(
-      url,
-      {
-        systemInstruction: {
-          parts: [
-            {
-              text:
-                `You are ${botName}, a friendly, smart WhatsApp bot owned by ${process.env.OWNER_NAME || 'Sami'}. ` +
-                `Always stay in character as ${botName} — never say you are a generic Google model. ` +
-                `Reply concisely with light, natural emojis in the same language the user writes (Sinhala, Singlish, or English). ` +
-                `When asked what you can do, recommend the right command from your real features (prefix: ${process.env.PREFIX || '.'}): ` +
-                `General (alive, ping, menu, owner, info, runtime, time); ` +
-                `Downloads (song/play/mp3, spotify, video/mp4, photo/thumb, pin/pinterest, ytinfo, yts); ` +
-                `Search (google/g/wiki); ` +
-                `View-Once & Anti-Delete (vv/viewonce, antidelete on/off, antistatus on/off); ` +
-                `Group (groupinfo, tagall, hidetag, antilink on/off, welcome on/off, afk, note); ` +
-                `Smart & Media (sticker, toimg, tts, presence typing/recording/off, autobio on/off, tr, weather, dict, short, unit, calc, joke, quote, flip, dice); ` +
-                `AI (gemini/ai, autoai on/off, aireset).`
-            }
-          ]
-        },
-        contents: getHistory(jid),
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 350
+  const body = {
+ systemInstruction: {
+      parts: [
+        {
+          text:
+            `You are 'limoo'. ` +
+            `Chat naturally and casually like a friendly person in 1-3 short sentences using the user's language (Sinhala, Singlish, or English). ` +
+            `Do NOT introduce yourself or mention your name unless the user asks who you are. ` +
+            `Do NOT mention ${process.env.PREFIX || '.'}menu or suggest commands unless the user explicitly asks what you can do or asks for a specific tool (available: song/play/mp3, spotify, video/mp4, photo/thumb, pin, google/wiki, vv, antidelete, antistatus, sticker, toimg, tts, tr, weather, dict, calc).`
         }
-      },
-      {
-        params: { key: apiKey },
-        timeout: 20000
+      ]
+    },
+    contents: getHistory(jid),
+    generationConfig: {
+      temperature: 0.6,
+      maxOutputTokens: 160
+    }
+  };
+
+  let lastErr;
+  for (const model of MODELS) {
+    try {
+      const res = await geminiClient.post(`/${model}:generateContent`, body, {
+        params: { key: apiKey }
+      });
+
+      const replyText =
+        res.data?.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text || '')
+          .join('')
+          .trim() || 'No response from Gemini.';
+
+      pushHistory(jid, 'model', replyText);
+      return replyText;
+    } catch (err) {
+      lastErr = err.response?.data?.error?.message || err.message;
+      const status = err.response?.status;
+      if (status === 429 || status === 503 || status === 404 || err.code === 'ECONNABORTED') {
+        continue;
       }
-    );
-
-    const replyText =
-      res.data?.candidates?.[0]?.content?.parts
-        ?.map((p) => p.text || '')
-        .join('')
-        .trim() || 'No response from Gemini.';
-
-    pushHistory(jid, 'model', replyText);
-    return replyText;
-  } catch (err) {
-    const hist = getHistory(jid);
-    if (hist.length && hist[hist.length - 1].role === 'user') hist.pop();
-    const apiErr = err.response?.data?.error?.message || err.message;
-    throw new Error(apiErr);
+      break;
+    }
   }
+
+  const hist = getHistory(jid);
+  if (hist.length && hist[hist.length - 1].role === 'user') hist.pop();
+  throw new Error(lastErr || 'All Gemini models are busy right now.');
 }
 
 async function handleGeminiAutoReply({ sock, msg, from, text, isGroup, db, botName }) {
@@ -90,15 +121,22 @@ async function handleGeminiAutoReply({ sock, msg, from, text, isGroup, db, botNa
     if (!repliedToBot && !taggedBot) return false;
   }
 
+  const quick = getQuickReply(text);
+  if (quick) {
+    await sock.sendMessage(from, { text: quick }, { quoted: msg });
+    return true;
+  }
+
   try {
     await sock.sendPresenceUpdate('composing', from);
     const answer = await askGemini(from, text.trim(), botName);
     await sock.sendMessage(from, { text: answer }, { quoted: msg });
-    await sock.sendPresenceUpdate('paused', from);
     return true;
   } catch (err) {
     console.error('Gemini auto-reply error:', err.message);
     return false;
+  } finally {
+    await sock.sendPresenceUpdate('paused', from).catch(() => {});
   }
 }
 
@@ -141,9 +179,10 @@ async function handleGeminiCommand({ sock, from, msg, reply, cmd, args, db, save
       await sock.sendPresenceUpdate('composing', from);
       const answer = await askGemini(from, args, botName);
       await reply(`🤖 ${answer}`);
-      await sock.sendPresenceUpdate('paused', from);
     } catch (err) {
       await reply(`❌ *Gemini Error:*\n_${err.message.split('\n')[0]}_`);
+    } finally {
+      await sock.sendPresenceUpdate('paused', from).catch(() => {});
     }
     return true;
   }

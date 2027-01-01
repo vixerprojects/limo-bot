@@ -19,6 +19,16 @@ const { cacheIncomingMessage, handleAntiDelete, handleExtraCommand } = require('
 const { handlePinterestCommand } = require('./pinterest');
 const { handleSearchCommand } = require('./search');
 const { handleGeminiAutoReply, handleGeminiCommand } = require('./gemini');
+const { handleAdminCommand } = require('./admin');
+const { handleSocialCommand } = require('./instagram');
+const { handleTikTokCommand } = require('./tiktok');
+
+process.on('unhandledRejection', (err) => {
+  console.error('Handled rejection:', err?.message || err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('Handled exception:', err?.message || err);
+});
 
 if (fs.existsSync('./config.env')) require('dotenv').config({ path: './config.env' });
 
@@ -42,6 +52,31 @@ function loadDB() {
     if (fs.existsSync(DB_FILE)) return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
   } catch {}
   return { antilink: {}, welcome: {}, notes: {}, afk: {} };
+}
+
+function normalizeNumber(num) {
+  const digits = String(num || '').replace(/\D/g, '');
+  if (digits.startsWith('0') && digits.length === 10) return '94' + digits.slice(1);
+  return digits;
+}
+
+function isBotOwner(msg, sender) {
+  if (msg.key?.fromMe) return true;
+  const envOwners = (process.env.OWNER_NUMBER || '')
+    .split(',')
+    .map(normalizeNumber)
+    .filter(Boolean);
+  const dbAdmins = (db.admins || []).map(normalizeNumber).filter(Boolean);
+  const owners = [...new Set([...envOwners, ...dbAdmins])];
+  if (!owners.length) return false;
+
+  const candidates = [
+    sender,
+    msg.key?.participantAlt,
+    msg.key?.remoteJidAlt
+  ].filter(Boolean);
+
+  return candidates.some((jid) => owners.includes(normalizeNumber(jid.split('@')[0])));
 }
 
 let dbSaveTimer = null;
@@ -125,6 +160,7 @@ function getCachedVoiceFiles() {
 
 
 function getVoiceClip(text) {
+  if (!AUTO_VOICE || db.autovoice === false || !fs.existsSync(VOICE_DIR)) return null;
   if (!AUTO_VOICE || !fs.existsSync(VOICE_DIR)) return null;
   const clean = text.trim().toLowerCase();
   if (!clean || clean.length > 25) return null;
@@ -251,17 +287,6 @@ sock.ev.on('messages.upsert', async ({ messages, type }) => {
       }
     }
 if (!text.startsWith(PREFIX)) {
-      const handledByAI = await handleGeminiAutoReply({
-        sock,
-        msg,
-        from,
-        text,
-        isGroup,
-        db,
-        botName: BOT_NAME
-      });
-      if (handledByAI) return;
-
       const clipPath = getVoiceClip(text);
       if (clipPath) {
         await sock.sendMessage(from, {
@@ -270,6 +295,16 @@ if (!text.startsWith(PREFIX)) {
           ptt: true
         }, { quoted: msg });
       }
+
+      await handleGeminiAutoReply({
+        sock,
+        msg,
+        from,
+        text,
+        isGroup,
+        db,
+        botName: BOT_NAME
+      });
       return;
     }
     const parts = text.slice(PREFIX.length).trim().split(/\s+/);
@@ -292,43 +327,49 @@ if (!text.startsWith(PREFIX)) {
           break;
         }
 
-      case 'menu':
+  case 'menu':
         case 'help':
           await reply(
             `┏━━━━━━━━━━━━━━━━━━\n` +
-            `┃   🤖 *${BOT_NAME} MENU*\n` +
+            `┃   🤖 *${db.botName || BOT_NAME} MENU*\n` +
             `┗━━━━━━━━━━━━━━━━━━\n\n` +
             `📌 *General*\n` +
             `• ${PREFIX}alive, ${PREFIX}ping, ${PREFIX}owner\n` +
             `• ${PREFIX}info, ${PREFIX}runtime, ${PREFIX}time\n\n` +
-            `📥 *Downloaders (Telegram Style)*\n` +
-            `• ${PREFIX}song / ${PREFIX}play / ${PREFIX}mp3 <name or link>\n` +
+            `📥 *Downloaders*\n` +
+            `• ${PREFIX}song / ${PREFIX}play / ${PREFIX}mp3 <name/link>\n` +
             `• ${PREFIX}spotify <song name>\n` +
+            `• ${PREFIX}video / ${PREFIX}mp4 <name/link>\n` +
+            `• ${PREFIX}tt / ${PREFIX}tiktok <link> [slide | doc]\n` +
+            `• ${PREFIX}ig / ${PREFIX}insta <link> [doc]\n` +
+            `• ${PREFIX}fb / ${PREFIX}facebook <link> [doc]\n` +
             `• ${PREFIX}pin / ${PREFIX}pinterest <link>\n` +
-            `• ${PREFIX}video / ${PREFIX}mp4 <name or link>\n` +
-            `• ${PREFIX}photo / ${PREFIX}thumb <image URL or YT>\n` +
-            `• ${PREFIX}ytinfo <name or link>\n` +
-            `• ${PREFIX}yts <search query>\n\n` +
+            `• ${PREFIX}photo / ${PREFIX}thumb <URL or YT>\n` +
+            `• ${PREFIX}ytinfo <name/link>, ${PREFIX}yts <query>\n\n` +
+            `🔎 *Search & AI*\n` +
             `• ${PREFIX}google / ${PREFIX}g / ${PREFIX}wiki <query>\n` +
+            `• ${PREFIX}gemini / ${PREFIX}ai <question>\n` +
+            `• ${PREFIX}autoai on/off, ${PREFIX}aireset\n\n` +
             `👁️ *View-Once & Anti-Delete*\n` +
             `• ${PREFIX}vv / ${PREFIX}viewonce (reply View-Once)\n` +
             `• ${PREFIX}antidelete on/off\n` +
             `• ${PREFIX}antistatus on/off\n\n` +
             `🛡️ *Group & Moderation*\n` +
             `• ${PREFIX}groupinfo, ${PREFIX}tagall, ${PREFIX}hidetag\n` +
-            `• ${PREFIX}antilink on/off\n` +
-            `• ${PREFIX}welcome on/off\n` +
-            `• ${PREFIX}afk <reason>\n` +
-            `• ${PREFIX}note add/list/clear\n\n` +
-            `🎨 *Media & Stickers*\n` +
-            `• ${PREFIX}sticker (reply img/video)\n` +
-            `• ${PREFIX}toimg (reply sticker)\n\n` +
-            `🧰 *Utilities, Fun & AI*\n` +
+            `• ${PREFIX}antilink on/off, ${PREFIX}welcome on/off\n` +
+            `• ${PREFIX}afk <reason>, ${PREFIX}note add/list/clear\n\n` +
+            `🎨 *Media, Smart & Fun*\n` +
+            `• ${PREFIX}sticker (reply img/video), ${PREFIX}toimg\n` +
+            `• ${PREFIX}tts [lang] <text>\n` +
+            `• ${PREFIX}presence typing/recording/off\n` +
+            `• ${PREFIX}autobio on/off\n` +
             `• ${PREFIX}tr <lang> <text>, ${PREFIX}weather <city>\n` +
             `• ${PREFIX}dict <word>, ${PREFIX}short <url>\n` +
             `• ${PREFIX}unit <val> <from> to <to>, ${PREFIX}calc <expr>\n` +
             `• ${PREFIX}echo <text>, ${PREFIX}joke, ${PREFIX}quote\n` +
-            `• ${PREFIX}flip, ${PREFIX}dice, ${PREFIX}ai <question>`
+            `• ${PREFIX}flip, ${PREFIX}dice\n\n` +
+            `🔒 *Owner*\n` +
+            `• ${PREFIX}admin / ${PREFIX}panel`
           );
           break;
           
@@ -619,11 +660,11 @@ if (!text.startsWith(PREFIX)) {
             botName: BOT_NAME
           });
           break;
-      case 'vs99': {
-          const ownerNum = (process.env.OWNER_NUMBER || '').replace(/\D/g, '');
-          const senderNum = sender.split('@')[0].replace(/\D/g, '');
-          const isOwner = msg.key.fromMe || (ownerNum && senderNum === ownerNum);
-          if (!isOwner) break;
+   case 'vs99': {
+          if (!isBotOwner(msg, sender)) {
+            console.log('vs99 denied for:', sender);
+            break;
+          }
 
           const clips = listVoiceClips();
           if (!clips.length) {
@@ -675,7 +716,38 @@ if (!text.startsWith(PREFIX)) {
           );
           break;
         }
-      
+     case 'admin':
+        case 'panel':
+          await handleAdminCommand({
+            sock,
+            from,
+            msg,
+            sender,
+            reply,
+            cmd,
+            args,
+            db,
+            saveDB,
+            isBotOwner,
+            normalizeNumber,
+            startTime: START_TIME,
+            botName: BOT_NAME,
+            prefix: PREFIX
+          });
+  break;
+       case 'ig':
+        case 'insta':
+        case 'instagram':
+        case 'fb':
+        case 'facebook':
+        case 'fbvideo':
+          await handleSocialCommand({ sock, from, msg, reply, cmd, args, botName: BOT_NAME });
+          break;
+    case 'tt':
+        case 'tiktok':
+          await handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName: BOT_NAME });
+          break;
+
         default:
           break;
       }
@@ -684,5 +756,5 @@ if (!text.startsWith(PREFIX)) {
       await reply('❌ Error running command. Please try again.');
     }
   }
-  }
+}
 startLimoBot();
