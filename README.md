@@ -1,21 +1,20 @@
 &lt;div align=&quot;center&quot;&gt;
 
-&lt;img src=&quot;./limo_bot_social_preview.jpg&quot; alt=&quot;Limo Bot Banner&quot; width=&quot;100%&quot; /&gt;
+&lt;img src=&quot;./limo_bot_social_preview.jpeg&quot; alt=&quot;Limo Bot Banner&quot; width=&quot;100%&quot; /&gt;
 
 # ✨ Limo Bot
 
 **AI-Powered, Low-RAM, Cloud Direct-URL WhatsApp Bot**
 
-&lt;p&gt;
-  &lt;img src=&quot;https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&amp;logo=node.js&amp;logoColor=white&quot; alt=&quot;Node.js&quot; /&gt;
-  &lt;img src=&quot;https://img.shields.io/badge/JavaScript-CommonJS-F7DF1E?style=for-the-badge&amp;logo=javascript&amp;logoColor=black&quot; alt=&quot;JavaScript&quot; /&gt;
-  &lt;img src=&quot;https://img.shields.io/badge/Baileys-Multi--Device-25D366?style=for-the-badge&amp;logo=whatsapp&amp;logoColor=white&quot; alt=&quot;Baileys&quot; /&gt;
-  &lt;img src=&quot;https://img.shields.io/badge/Gemini%20AI-2.5%20Flash-4285F4?style=for-the-badge&amp;logo=google&amp;logoColor=white&quot; alt=&quot;Gemini AI&quot; /&gt;
-  &lt;img src=&quot;https://img.shields.io/badge/RAM-256MB%20Ready-FF6F00?style=for-the-badge&quot; alt=&quot;Low RAM&quot; /&gt;
-&lt;/p&gt;
+<p>
+<img src="https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js" />
+<img src="https://img.shields.io/badge/JavaScript-CommonJS-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black" alt="JavaScript" />
+<img src="https://img.shields.io/badge/Baileys-Multi--Device-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="Baileys" />
+<img src="https://img.shields.io/badge/Gemini%20AI-2.5%20Flash-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Gemini AI" />
+<img src="https://img.shields.io/badge/RAM-256MB%20Ready-FF6F00?style=for-the-badge" alt="Low RAM" />
+</p>
 
-&lt;/div&gt;
-
+</div>
 ---
 
 ## ✨ Features
