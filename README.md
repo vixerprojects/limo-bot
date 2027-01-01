@@ -1,6 +1,4 @@
-&lt;div align=&quot;center&quot;&gt;
-
-&lt;img src=&quot;./limo_bot_social_preview.jpeg&quot; alt=&quot;Limo Bot Banner&quot; width=&quot;100%&quot; /&gt;
+<img src="limo_bot_social_preview.jpg" alt="Limo Bot Banner" width="100%" />
 
 # ✨ Limo Bot
 
