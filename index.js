@@ -178,6 +178,44 @@ function listVoiceClips() {
     .sort();
 }
 
+// --- Auto-cleanup timer for stale Limo temp files (runs every 1 hour) ---
+const fsCleanup = require('fs');
+const osCleanup = require('os');
+const pathCleanup = require('path');
+
+const TEMP_MAX_AGE_MS = 30 * 60 * 1000; // Older than 30 min (won't touch active downloads)
+const CLEANUP_INTERVAL_MS = 60 * 60 * 1000; // Run every 1 hour
+
+function cleanOldTempFiles() {
+  try {
+    const tmpDir = osCleanup.tmpdir();
+    const now = Date.now();
+    const entries = fsCleanup.readdirSync(tmpDir);
+    let removed = 0;
+
+    for (const name of entries) {
+      if (!name.startsWith('limo_')) continue;
+      const fullPath = pathCleanup.join(tmpDir, name);
+      try {
+        const stat = fsCleanup.statSync(fullPath);
+        if (now - stat.mtimeMs > TEMP_MAX_AGE_MS) {
+          fsCleanup.rmSync(fullPath, { recursive: true, force: true });
+          removed++;
+        }
+      } catch {}
+    }
+
+    if (removed > 0) {
+      console.log(`[Auto-Cleanup] Removed ${removed} old temp item(s)`);
+    }
+  } catch (err) {
+    console.error('[Auto-Cleanup] Error:', err.message);
+  }
+}
+
+setTimeout(cleanOldTempFiles, 2 * 60 * 1000).unref(); // First check 2 min after startup
+setInterval(cleanOldTempFiles, CLEANUP_INTERVAL_MS).unref();
+
 async function startLimoBot() {
   const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
   const { version } = await fetchLatestBaileysVersion();
