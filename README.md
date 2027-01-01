@@ -1,4 +1,4 @@
-<img src="limo_bot_social_preview.jpg" alt="Limo Bot Banner" width="100%" />
+<img src="limo_bot_social_preview.jpeg" alt="Limo Bot Banner" width="100%" />
 
 # ✨ Limo Bot
 
