@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const readline = require('readline');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const axios = require('axios');
@@ -12,7 +13,8 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
-  downloadContentFromMessage
+  downloadContentFromMessage,
+  Browsers
 } = require('@whiskeysockets/baileys');
 const { handleDownloadCommand } = require('./downloader');
 const { cacheIncomingMessage, handleAntiDelete, handleExtraCommand } = require('./extras');
@@ -234,6 +236,53 @@ function cleanOldTempFiles() {
 setTimeout(cleanOldTempFiles, 2 * 60 * 1000).unref();
 setInterval(cleanOldTempFiles, CLEANUP_INTERVAL_MS).unref();
 
+// --- Auto QR -> Pairing Code Fallback Config ---
+const USE_PAIRING_FIRST = (process.env.USE_PAIRING_CODE || 'false').toLowerCase() === 'true';
+const MAX_QR_ATTEMPTS = Number(process.env.MAX_QR_ATTEMPTS || 3);
+const MAX_UNREGISTERED_ERRORS = Number(process.env.MAX_UNREGISTERED_ERRORS || 2);
+
+let authMode = USE_PAIRING_FIRST ? 'pairing' : 'qr';
+let qrAttempts = 0;
+let unregisteredErrors = 0;
+let reconnectTimer = null;
+
+function getConfiguredPairingNumber() {
+  const raw = process.env.PAIRING_NUMBER || (process.env.OWNER_NUMBER || '').split(',')[0] || '';
+  return normalizeNumber(raw);
+}
+
+function promptPairingNumber() {
+  return new Promise((resolve) => {
+    if (!process.stdin.isTTY) return resolve('');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question('\n[Pairing] Enter WhatsApp number (e.g. 947XXXXXXXX): ', (ans) => {
+      rl.close();
+      resolve(normalizeNumber(ans));
+    });
+  });
+}
+
+async function resolvePairingNumber() {
+  const fromEnv = getConfiguredPairingNumber();
+  if (fromEnv) return fromEnv;
+  return await promptPairingNumber();
+}
+
+function scheduleRestart(delayMs = 3000) {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    startLimoBot().catch((err) => console.error('[Restart Error]:', err?.message || err));
+  }, delayMs);
+}
+
+function switchToPairingMode(reason) {
+  if (authMode === 'pairing') return;
+  authMode = 'pairing';
+  qrAttempts = 0;
+  console.log(`\n[Auth Fallback] Switching to Pairing Code mode! Reason: ${reason}`);
+}
+
 async function startLimoBot() {
   const { state, saveCreds } = await useMultiFileAuthState('./auth_info');
   const { version } = await fetchLatestBaileysVersion();
@@ -241,25 +290,99 @@ async function startLimoBot() {
   const sock = makeWASocket({
     version,
     logger: pino({ level: 'silent' }),
-    auth: state
+    auth: state,
+    browser: Browsers.ubuntu('Chrome'),
+    printQRInTerminal: false
   });
 
   sock.ev.on('creds.update', saveCreds);
 
+  let pairingRequested = false;
+
+  async function triggerPairingCode() {
+    if (pairingRequested || sock.authState.creds.registered) return;
+    pairingRequested = true;
+
+    const phone = await resolvePairingNumber();
+    if (!phone) {
+      console.error('[Pairing] No phone number found! Set PAIRING_NUMBER or OWNER_NUMBER in config.env');
+      pairingRequested = false;
+      return;
+    }
+
+    try {
+      const code = await sock.requestPairingCode(phone);
+      const formatted = code?.match(/.{1,4}/g)?.join('-') || code;
+      console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+      console.log(`🔑 PAIRING CODE FOR +${phone}: ${formatted}`);
+      console.log('WhatsApp -> Linked Devices -> Link a Device -> Link with phone number instead');
+      console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
+    } catch (err) {
+      console.error('[Pairing Error]:', err?.message || err);
+      pairingRequested = false;
+    }
+  }
+
+  if (!sock.authState.creds.registered && authMode === 'pairing') {
+    setTimeout(() => {
+      triggerPairingCode().catch((err) => console.error('[Pairing Trigger Error]:', err?.message || err));
+    }, 3000);
+  }
+
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr } = update;
 
-    if (qr) {
-      console.log('\nWhatsApp -> Linked Devices -> Link a Device -> Scan this QR:\n');
-      qrcode.generate(qr, { small: true });
+    if (qr && !sock.authState.creds.registered) {
+      if (authMode === 'pairing') {
+        triggerPairingCode();
+      } else {
+        qrAttempts++;
+        console.log(`\nWhatsApp -> Linked Devices -> Link a Device -> Scan this QR (${qrAttempts}/${MAX_QR_ATTEMPTS}):\n`);
+        try {
+          qrcode.generate(qr, { small: true });
+        } catch (err) {
+          console.error('[QR Error]:', err?.message || err);
+          switchToPairingMode('QR render failed');
+          sock.end?.(new Error('Switch to pairing code'));
+          scheduleRestart(2500);
+          return;
+        }
+
+        if (qrAttempts >= MAX_QR_ATTEMPTS) {
+          switchToPairingMode(`QR not scanned after ${MAX_QR_ATTEMPTS} attempts`);
+          sock.end?.(new Error('Switch to pairing code'));
+          scheduleRestart(2500);
+          return;
+        }
+      }
     }
 
     if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
-      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-      console.log('Connection closed. Reconnecting:', shouldReconnect);
-      if (shouldReconnect) startLimoBot();
+      const reasonMsg = lastDisconnect?.error?.message || 'unknown';
+      const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+      const isRestartRequired = statusCode === DisconnectReason.restartRequired;
+
+      if (isLoggedOut) {
+        console.log('[Auth] Logged out (401). Delete ./auth_info folder and restart to relink.');
+        return;
+      }
+
+      if (!sock.authState.creds.registered && !isRestartRequired) {
+        unregisteredErrors++;
+        console.log(`[Connection] Unregistered disconnect (${statusCode || reasonMsg}) [${unregisteredErrors}/${MAX_UNREGISTERED_ERRORS}]`);
+        if (authMode === 'qr' && unregisteredErrors >= MAX_UNREGISTERED_ERRORS) {
+          switchToPairingMode(`Unexpected error/disconnect: ${statusCode || reasonMsg}`);
+        }
+      } else {
+        console.log(`Connection closed (${statusCode || reasonMsg}). Reconnecting...`);
+      }
+
+      scheduleRestart(3000);
     } else if (connection === 'open') {
+      qrAttempts = 0;
+      unregisteredErrors = 0;
+      authMode = 'qr';
       console.log(`${BOT_NAME} successfully connected to WhatsApp!`);
     }
   });
@@ -928,4 +1051,4 @@ async function startLimoBot() {
   }
 }
 
-startLimoBot();
+startLimoBot().catch((err) => console.error('[Startup Error]:', err?.message || err));
