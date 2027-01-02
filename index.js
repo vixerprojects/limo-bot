@@ -31,7 +31,6 @@ const { handleCloudFileCommand } = require('./cloud_files');
 const { handleAutoSticker, handleStickerReplyCommand } = require('./autosticker');
 const { handleAutoPhotoEdit } = require('./photo_editor');
 const { handleQualityReply } = require('./replyStore');
-const { handleQualityReply } = require('./replyStore');
 
 process.on('unhandledRejection', (err) => {
   console.error('Handled rejection:', err?.message || err);
