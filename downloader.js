@@ -5,24 +5,26 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const axios = require('axios');
 const yts = require('yt-search');
+const { askReply } = require('./replyStore');
 
 const execFileAsync = promisify(execFile);
 const OBED_API = 'https://apis.obedtech.co.ke/api/v1';
 const MAX_BYTES = 45 * 1024 * 1024;
 const MIN_AUDIO_BYTES = 100 * 1024;
-const COMPRESS_AUDIO_ABOVE = 8 * 1024 * 1024; // 8MB ට වැඩි ලොකු files විතරක් compress කරනවා
+const COMPRESS_AUDIO_ABOVE = 8 * 1024 * 1024;
 
 const MSG = {
-  searching: (q) => `🔎 *Searching...*\n━━━━━━━━━━━\n📝 Query: _${q}_`,
-  downloadingAudio: (title) => `⬇️ *Downloading Audio...*\n━━━━━━━━━━━\n🎵 _${title}_`,
-  downloadingVideo: (title) => `⬇️ *Downloading Video...*\n━━━━━━━━━━━\n🎬 _${title}_`,
-  downloadingPhoto: (title) => `⬇️ *Fetching Photo...*\n━━━━━━━━━━━\n🖼️ _${title}_`,
-  uploadingAudio: (title) => `⬆️ *Uploading Audio...*\n━━━━━━━━━━━━\n📹 _${title}_`,
-  uploadingPhoto: (title) => `⬆️ *Uploading Photo...*\n━━━━━━━━━━━\n🖼️ _${title}_`,
-  done: (title, icon) => `✅ *Completed!*\n━━━━━━━━━━━\n${icon} _${title}_\n✨ Sent by *Limo Bot*`,
-  notFound: '❌ *Not Found*\n━━━━━━━━━━━\nNo matching results found. Try another keyword or URL.',
-  tooLarge: (mb) => `⚠️ *File Too Large*\n━━━━━━━━━━━\n📦 Size: *${mb} MB*\n🚫 Max allowed: *45 MB*`,
-  failed: (reason) => `❌ *Download Failed*\n━━━━━━━━━━━\n_${reason}_`
+  searching: (q) => `🔎 *Searching...*\n━━━━━━━━\n📝 Query: _${q}_`,
+  downloadingAudio: (title) => `⬇️ *Downloading Audio...*\n━━━━━━━━\n🎵 _${title}_`,
+  downloadingVideo: (title) => `⬇️ *Downloading Video...*\n━━━━━━━━\n🎬 _${title}_`,
+  downloadingPhoto: (title) => `⬇️ *Fetching Photo...*\n━━━━━━━━\n🖼️ _${title}_`,
+  uploadingAudio: (title) => `⬆️ *Uploading Audio...*\n━━━━━━━━\n🎵 _${title}_`,
+  uploadingVideo: (title) => `⬆️ *Uploading Video...*\n━━━━━━━━\n📹 _${title}_`,
+  uploadingPhoto: (title) => `⬆️ *Uploading Photo...*\n━━━━━━━━\n🖼️ _${title}_`,
+  done: (title, icon) => `✅ *Completed!*\n━━━━━━━━\n${icon} _${title}_\n✨ Sent by *Limo Bot*`,
+  notFound: '❌ *Not Found*\n━━━━━━━━\nNo matching results found. Try another keyword or URL.',
+  tooLarge: (mb) => `⚠️ *File Too Large*\n━━━━━━━━\n📦 Size: *${mb} MB*\n🚫 Max allowed: *45 MB*`,
+  failed: (reason) => `❌ *Download Failed*\n━━━━━━━━\n_${reason}_`
 };
 
 function getYtDlpBin() {
@@ -65,13 +67,13 @@ async function compressAudioBuffer(buffer, minBytes = COMPRESS_AUDIO_ABOVE) {
     fs.writeFileSync(inFile, buffer);
     await execFileAsync('ffmpeg', [
       '-y',
-      '-threads', '1',            // CPU full lock වෙන එක නවත්වනවා
+      '-threads', '1',
       '-i', inFile,
       '-vn',
       '-ar', '24000',
       '-ac', '2',
       '-b:a', '64k',
-      '-compression_level', '9',  // libmp3lame fastest encoding
+      '-compression_level', '9',
       outFile
     ], { timeout: 60000 });
     const outBuf = fs.readFileSync(outFile);
@@ -139,9 +141,7 @@ async function obedAudio(query) {
       if (!/audio\/|octet-stream/i.test(contentType)) continue;
       if (buffer.length < MIN_AUDIO_BYTES || buffer.length > MAX_BYTES) continue;
       return { buffer, title: item.title || query };
-    } catch {
-      // Try next result cleanly
-    }
+    } catch {}
   }
   return null;
 }
@@ -161,7 +161,6 @@ async function obedSpotifyAudio(query) {
 
 async function ytDlpAudio(url, outBase) {
   const bin = getYtDlpBin();
-  // ffmpeg transcoding නැතුව කෙලින්ම m4a / native audio download කරනවා
   await execFileAsync(bin, [
     '-f', 'bestaudio[ext=m4a][abr<=96]/bestaudio[ext=m4a]/bestaudio',
     '--no-playlist',
@@ -175,10 +174,11 @@ async function ytDlpAudio(url, outBase) {
   return file ? path.join(dir, file) : null;
 }
 
-async function ytDlpVideo(url, outBase) {
+async function ytDlpVideo(url, outBase, height = 480) {
   const bin = getYtDlpBin();
   await execFileAsync(bin, [
-    '-f', 'best[ext=mp4][height<=480]/best[height<=480]/best[ext=mp4]/best',
+    '-f', `best[ext=mp4][height<=${height}]/bestvideo[height<=${height}][ext=mp4]+bestaudio[ext=m4a]/best[height<=${height}]/best[ext=mp4]/best`,
+    '--merge-output-format', 'mp4',
     '--no-playlist',
     '--max-filesize', '45M',
     '-o', `${outBase}.%(ext)s`,
@@ -210,13 +210,89 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
   if (!args) {
     return reply(
       `💡 *${label} Downloader*\n` +
-      `━━━━━━━━━━━\n` +
+      `━━━━━━━━\n` +
       `🎵 *.song* / *.play* / *.mp3* <name or YT link>\n` +
       `🎧 *.spotify* <song name>\n` +
       `🎬 *.video* / *.mp4* <name or YT link>\n` +
       `🖼️ *.photo* / *.thumb* <HTTPS image URL or YT name>\n` +
       `ℹ️ *.ytinfo* <name or YT link>`
     );
+  }
+
+  // Video command: reply කරලා resolution select කරන්න
+  if (cmd === 'video' || cmd === 'mp4' || cmd === 'ytv') {
+    const info = await resolveYouTube(args).catch(() => null);
+    if (!info) return reply(MSG.notFound);
+
+    const menuText =
+      `🎬 *${info.title}*\n` +
+      `⏱️ ${info.duration}  |  👤 ${info.author}\n\n` +
+      `1. 360p\n` +
+      `2. 480p\n` +
+      `3. 720p\n` +
+      `4. Audio (m4a)\n\n` +
+      `Reply with number`;
+
+    return askReply(sock, from, msg, menuText, async (choice, replyMsg) => {
+      const tmpBase = path.join(os.tmpdir(), `limo_${Date.now()}`);
+      let outFile = null;
+      const statusMsg = await sock.sendMessage(
+        from,
+        { text: choice === 4 ? MSG.downloadingAudio(info.title) : `${MSG.downloadingVideo(info.title)}` },
+        { quoted: replyMsg }
+      );
+      const updateStatus = async (text) => {
+        try {
+          await sock.sendMessage(from, { text, edit: statusMsg.key });
+        } catch {
+          await sock.sendMessage(from, { text }, { quoted: replyMsg });
+        }
+      };
+
+      try {
+        if (choice === 4) {
+          outFile = await ytDlpAudio(info.url, tmpBase);
+          if (!outFile || !fs.existsSync(outFile)) {
+            return updateStatus(MSG.failed('Audio could not be downloaded.'));
+          }
+          const size = fs.statSync(outFile).size;
+          if (size > MAX_BYTES) return updateStatus(MSG.tooLarge((size / 1024 / 1024).toFixed(1)));
+          const ext = path.extname(outFile).replace('.', '') || 'm4a';
+          await updateStatus(MSG.uploadingAudio(info.title));
+          await sock.sendMessage(from, {
+            audio: { url: outFile },
+            mimetype: getAudioMime(outFile),
+            fileName: safeFileName(info.title, ext),
+            ptt: false
+          }, { quoted: replyMsg });
+          return updateStatus(MSG.done(info.title, '🎵'));
+        }
+
+        const heightMap = { 1: 360, 2: 480, 3: 720 };
+        const height = heightMap[choice] || 480;
+
+        outFile = await ytDlpVideo(info.url, tmpBase, height);
+        if (!outFile || !fs.existsSync(outFile)) {
+          return updateStatus(MSG.failed('Video not found or exceeded 45 MB limit.'));
+        }
+        const size = fs.statSync(outFile).size;
+        if (size > MAX_BYTES) return updateStatus(MSG.tooLarge((size / 1024 / 1024).toFixed(1)));
+
+        await updateStatus(MSG.uploadingVideo(info.title));
+        await sock.sendMessage(from, {
+          video: { url: outFile },
+          mimetype: 'video/mp4',
+          caption: `🎬 *${info.title}* (${height}p)\n━━━━━━━━\n⏱️ ${info.duration}  |  👤 ${info.author}\n✨ Sent by *${label}*`
+        }, { quoted: replyMsg });
+        return updateStatus(MSG.done(info.title, '🎬'));
+      } catch (err) {
+        return updateStatus(MSG.failed(/ENOENT|not found/i.test(err.message)
+          ? '`yt-dlp` not found on server.'
+          : err.message.split('\n')[0]));
+      } finally {
+        if (outFile && fs.existsSync(outFile)) fs.unlinkSync(outFile);
+      }
+    });
   }
 
   const statusMsg = await sock.sendMessage(from, { text: MSG.searching(args) }, { quoted: msg });
@@ -250,7 +326,7 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
       await updateStatus(MSG.uploadingPhoto(title));
       await sock.sendMessage(from, {
         image: buffer,
-        caption: `🖼️ *${title}*\n━━━━━━━━━━━\n✨ Sent by *${label}*`
+        caption: `🖼️ *${title}*\n━━━━━━━━\n✨ Sent by *${label}*`
       }, { quoted: msg });
       return updateStatus(MSG.done(title, '🖼️'));
     } catch (err) {
@@ -332,38 +408,12 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
   if (cmd === 'ytinfo') {
     return updateStatus(
       `ℹ️ *Media Details*\n` +
-      `━━━━━━━━━━━\n` +
+      `━━━━━━━━\n` +
       `🎬 *Title:* ${info.title}\n` +
       `👤 *Channel:* ${info.author}\n` +
       `⏱️ *Duration:* ${info.duration}\n` +
       `🔗 *Link:* ${info.url}`
     );
-  }
-
-  await updateStatus(MSG.downloadingVideo(info.title));
-  const tmpBase = path.join(os.tmpdir(), `limo_v_${Date.now()}`);
-  let outFile = null;
-  try {
-    outFile = await ytDlpVideo(info.url, tmpBase);
-    if (!outFile || !fs.existsSync(outFile)) {
-      return updateStatus(MSG.failed('Video not found or exceeded 45 MB limit.'));
-    }
-    const size = fs.statSync(outFile).size;
-    if (size > MAX_BYTES) return updateStatus(MSG.tooLarge((size / 1024 / 1024).toFixed(1)));
-
-    await updateStatus(MSG.uploadingVideo(info.title));
-    await sock.sendMessage(from, {
-      video: { url: outFile },
-      mimetype: 'video/mp4',
-      caption: `🎬 *${info.title}*\n━━━━━━━━━━━\n⏱️ ${info.duration}  |  👤 ${info.author}\n✨ Sent by *${label}*`
-    }, { quoted: msg });
-    return updateStatus(MSG.done(info.title, '🎬'));
-  } catch (err) {
-    return updateStatus(MSG.failed(/ENOENT|not found/i.test(err.message)
-      ? '`yt-dlp` not found on server. Upload Linux `yt-dlp` binary and run `chmod +x yt-dlp`.'
-      : err.message.split('\n')[0]));
-  } finally {
-    if (outFile && fs.existsSync(outFile)) fs.unlinkSync(outFile);
   }
 }
 
