@@ -4,15 +4,14 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+const { askReply } = require('./replyStore');
 
 const execFileAsync = promisify(execFile);
-const MAX_MEDIA_BYTES = 45 * 1024 * 1024; // 45 MB cap
+const MAX_MEDIA_BYTES = 45 * 1024 * 1024;
 const MAX_SLIDES = 20;
-const SLIDE_SECONDS = 3; // Duration per photo in multi-photo slideshow
-const MAX_SLIDESHOW_SEC = 30; // Max slideshow length (both single-photo & multi-photo)
+const SLIDE_SECONDS = 3;
+const MAX_SLIDESHOW_SEC = 30;
 
-// High visual quality + low CPU/RAM profile for Bot-Hosting free tier (256 MB RAM / 25% CPU)
-// Static images have zero motion, so 4fps looks identical in sharpness to 30fps while using ~7x less CPU.
 const SLIDE_WIDTH = 720;
 const SLIDE_HEIGHT = 1280;
 const SLIDE_FPS = 4;
@@ -132,7 +131,6 @@ async function buildNoTransitionSlideshowFromFiles(imagePaths, audioPath, tmpDir
   let args = [];
 
   if (imagePaths.length === 1 && audioPath) {
-    // Pre-scale the single image ONCE so ffmpeg doesn't rescale every frame
     const scaledImg = path.join(tmpDir, 'scaled_00.jpg');
     await execFileAsync(
       FFMPEG_PATH,
@@ -169,7 +167,6 @@ async function buildNoTransitionSlideshowFromFiles(imagePaths, audioPath, tmpDir
     const listFile = path.join(tmpDir, 'list.txt');
     fs.writeFileSync(listFile, listLines.join('\n'), 'utf8');
 
-    // Extend to audio length when longer than slides * 3s, always capped at MAX_SLIDESHOW_SEC (30s)
     const baseDuration = imagePaths.length * SLIDE_SECONDS;
     const targetAudio = audioPath && audioDuration > 0 ? audioDuration : 0;
     const totalDuration = Math.min(Math.max(baseDuration, targetAudio), MAX_SLIDESHOW_SEC);
@@ -203,28 +200,10 @@ async function buildNoTransitionSlideshowFromFiles(imagePaths, audioPath, tmpDir
   }
 }
 
-async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName = 'Limo Bot' }) {
-  if (!['tt', 'tiktok'].includes(cmd)) return false;
-
-  const tokens = args.trim().split(/\s+/).filter(Boolean);
-  const url = tokens.find((t) => /^https?:\/\//i.test(t)) || '';
-  const asSlide = tokens.some((t) => ['slide', 'slideshow', 'vid', 'video'].includes(t.toLowerCase()));
-  const asDoc = tokens.some((t) => ['doc', 'document', 'full', 'orig'].includes(t.toLowerCase()));
-
-  if (!url || !isValidTikTokUrl(url)) {
-    await reply(
-      `🎵 *TikTok HD Downloader*\n` +
-      `━━━━━━━━━━━━━━━━\n` +
-      `• *.tt <URL>* — HD Video (no watermark) / Separate photos\n` +
-      `• *.tt <URL> slide* — Photo post as HD slideshow MP4 (max 30s)\n` +
-      `• *.tt <URL> doc* — Send as uncompressed document`
-    );
-    return true;
-  }
-
+async function runTikTokDownload({ sock, from, msg, url, asSlide, asDoc, botName }) {
   const statusMsg = await sock.sendMessage(
     from,
-    { text: `🔍 *Searching TikTok...*\n━━━━━━━━━━━━━━━━\n🔗 Fetching HD info` },
+    { text: `🔍 *Searching TikTok...*\n━━━━━━━━\n🔗 Fetching HD info` },
     { quoted: msg }
   );
   const statusKey = statusMsg?.key;
@@ -237,7 +216,7 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
     const audioDuration = Number(data.music_info?.duration || data.duration || 0);
     const baseCaption =
       `🎵 *TikTok HD*\n` +
-      `━━━━━━━━━━━━━━━━\n` +
+      `━━━━━━━━\n` +
       (author ? `👤 @${author}\n` : '') +
       (title ? `📝 ${title}\n` : '') +
       `✨ Downloaded by *${botName}*`;
@@ -252,10 +231,9 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
         sock,
         from,
         statusKey,
-        `📥 *Downloading...*\n━━━━━━━━━━━━━━━━\n🖼️ Fetching ${images.length} photo(s)`
+        `📥 *Downloading...*\n━━━━━━━━\n🖼️ Fetching ${images.length} photo(s)`
       );
 
-      // Stream images directly to disk (saves RAM on 256 MB containers)
       const imagePaths = [];
       for (let i = 0; i < images.length; i++) {
         const dest = path.join(tmpDir, `img_${String(i).padStart(2, '0')}.jpg`);
@@ -264,7 +242,7 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
       }
 
       if (!imagePaths.length) {
-        await editStatus(sock, from, statusKey, `❌ *Download failed*\n━━━━━━━━━━━━━━━━\nCould not fetch slideshow photos.`);
+        await editStatus(sock, from, statusKey, `❌ *Download failed*\n━━━━━━━━\nCould not fetch slideshow photos.`);
         return true;
       }
 
@@ -281,11 +259,11 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
           sock,
           from,
           statusKey,
-          `🎬 *Creating slideshow...*\n━━━━━━━━━━━━━━━━\n⚡ HD fast mode (${imagePaths.length} photo(s), max ${MAX_SLIDESHOW_SEC}s)`
+          `🎬 *Creating slideshow...*\n━━━━━━━━\n⚡ HD fast mode (${imagePaths.length} photo(s), max ${MAX_SLIDESHOW_SEC}s)`
         );
         const outPath = await buildNoTransitionSlideshowFromFiles(imagePaths, audioPath, tmpDir, audioDuration);
         if (outPath) {
-          await editStatus(sock, from, statusKey, `📤 *Uploading...*\n━━━━━━━━━━━━━━━━\n🎬 Sending HD slideshow MP4`);
+          await editStatus(sock, from, statusKey, `📤 *Uploading...*\n━━━━━━━━\n🎬 Sending HD slideshow MP4`);
           if (asDoc) {
             await sock.sendMessage(
               from,
@@ -299,21 +277,21 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
               { quoted: msg }
             );
           }
-          await editStatus(sock, from, statusKey, `✅ *Completed!*\n━━━━━━━━━━━━━━━━\n🎬 HD Slideshow MP4 sent`);
+          await editStatus(sock, from, statusKey, `✅ *Completed!*\n━━━━━━━━\n🎬 HD Slideshow MP4 sent`);
           return true;
         }
         await editStatus(
           sock,
           from,
           statusKey,
-          `📤 *Uploading...*\n━━━━━━━━━━━━━━━━\n⚠️ ffmpeg unavailable — sending ${imagePaths.length} photos separately`
+          `📤 *Uploading...*\n━━━━━━━━\n⚠️ ffmpeg unavailable — sending ${imagePaths.length} photos separately`
         );
       } else {
         await editStatus(
           sock,
           from,
           statusKey,
-          `📤 *Uploading...*\n━━━━━━━━━━━━━━━━\n🖼️ Sending ${imagePaths.length} photo(s) separately`
+          `📤 *Uploading...*\n━━━━━━━━\n🖼️ Sending ${imagePaths.length} photo(s) separately`
         );
       }
 
@@ -350,7 +328,7 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
         sock,
         from,
         statusKey,
-        `✅ *Completed!*\n━━━━━━━━━━━━━━━━\n🖼️ Sent ${imagePaths.length} photo(s)${audioPath ? ' + audio' : ''}`
+        `✅ *Completed!*\n━━━━━━━━\n🖼️ Sent ${imagePaths.length} photo(s)${audioPath ? ' + audio' : ''}`
       );
       return true;
     }
@@ -358,18 +336,18 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
     // Case 2: Normal TikTok Video (HD No-Watermark)
     const videoUrl = absTikWmUrl(data.hdplay || data.play || data.wmplay);
     if (!videoUrl) {
-      await editStatus(sock, from, statusKey, `❌ *No video URL found*\n━━━━━━━━━━━━━━━━\nTry a public TikTok link.`);
+      await editStatus(sock, from, statusKey, `❌ *No video URL found*\n━━━━━━━━\nTry a public TikTok link.`);
       return true;
     }
 
-    await editStatus(sock, from, statusKey, `📥 *Downloading...*\n━━━━━━━━━━━━━━━━\n🎬 Fetching HD video (no watermark)`);
+    await editStatus(sock, from, statusKey, `📥 *Downloading...*\n━━━━━━━━\n🎬 Fetching HD video (no watermark)`);
     const videoBuf = await downloadBuffer(videoUrl);
     if (!videoBuf) {
-      await editStatus(sock, from, statusKey, `❌ *Video download failed*\n━━━━━━━━━━━━━━━━\nFile may exceed 45 MB limit.`);
+      await editStatus(sock, from, statusKey, `❌ *Video download failed*\n━━━━━━━━\nFile may exceed 45 MB limit.`);
       return true;
     }
 
-    await editStatus(sock, from, statusKey, `📤 *Uploading...*\n━━━━━━━━━━━━━━━━\n🎬 Sending HD video`);
+    await editStatus(sock, from, statusKey, `📤 *Uploading...*\n━━━━━━━━\n🎬 Sending HD video`);
     if (asDoc) {
       await sock.sendMessage(
         from,
@@ -384,17 +362,63 @@ async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName 
       );
     }
 
-    await editStatus(sock, from, statusKey, `✅ *Completed!*\n━━━━━━━━━━━━━━━━\n🎬 TikTok HD video sent`);
+    await editStatus(sock, from, statusKey, `✅ *Completed!*\n━━━━━━━━\n🎬 TikTok HD video sent`);
   } catch (err) {
     await editStatus(
       sock,
       from,
       statusKey,
-      `❌ *TikTok Error*\n━━━━━━━━━━━━━━━━\n_${err.message.split('\n')[0]}_`
+      `❌ *TikTok Error*\n━━━━━━━━\n_${err.message.split('\n')[0]}_`
     );
   } finally {
     cleanupDir(tmpDir);
   }
+
+  return true;
+}
+
+async function handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName = 'Limo Bot' }) {
+  if (!['tt', 'tiktok'].includes(cmd)) return false;
+
+  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  const url = tokens.find((t) => /^https?:\/\//i.test(t)) || '';
+  const hasSlide = tokens.some((t) => ['slide', 'slideshow', 'vid', 'video'].includes(t.toLowerCase()));
+  const hasDoc = tokens.some((t) => ['doc', 'document', 'full', 'orig'].includes(t.toLowerCase()));
+
+  if (!url || !isValidTikTokUrl(url)) {
+    await reply(
+      `🎵 *TikTok HD Downloader*\n` +
+      `━━━━━━━━\n` +
+      `• *.tt <URL>* — Reply menu (Normal / HD / Slideshow)\n` +
+      `• *.tt <URL> slide* — Photo post as HD slideshow MP4\n` +
+      `• *.tt <URL> doc* — Send as document`
+    );
+    return true;
+  }
+
+  if (hasSlide || hasDoc) {
+    return runTikTokDownload({ sock, from, msg, url, asSlide: hasSlide, asDoc: hasDoc, botName });
+  }
+
+  const menuText =
+    `🎵 *TikTok*\n` +
+    `━━━━━━━━\n` +
+    `1. Normal (Video / Photos)\n` +
+    `2. HD (Document)\n` +
+    `3. Slideshow MP4 (Photo posts)\n\n` +
+    `Reply with number`;
+
+  await askReply(sock, from, msg, menuText, async (choice, replyMsg) => {
+    await runTikTokDownload({
+      sock,
+      from,
+      msg: replyMsg,
+      url,
+      asSlide: choice === 3,
+      asDoc: choice === 2,
+      botName
+    });
+  });
 
   return true;
 }
