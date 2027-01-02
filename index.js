@@ -30,6 +30,8 @@ const { handleExtrasMore } = require('./extras_more');
 const { handleCloudFileCommand } = require('./cloud_files');
 const { handleAutoSticker, handleStickerReplyCommand } = require('./autosticker');
 const { handleAutoPhotoEdit } = require('./photo_editor');
+const { handleQualityReply } = require('./replyStore');
+const { handleQualityReply } = require('./replyStore');
 
 process.on('unhandledRejection', (err) => {
   console.error('Handled rejection:', err?.message || err);
@@ -475,6 +477,7 @@ async function startLimoBot() {
       startTime: START_TIME
     });
     if (isTap) return;
+   if (await handleQualityReply(sock, effectiveMsg)) return;
 
     if (!text.startsWith(PREFIX)) {
       if (await handleAutoPhotoEdit({
@@ -1005,6 +1008,10 @@ async function startLimoBot() {
         case 'th':
         case 'reddit':
         case 'rd':
+        case 'story':
+        case 'igstory':
+        case 'stories':
+
           await handleSocialCommand({ sock, from, msg: effectiveMsg, reply, cmd, args, botName: BOT_NAME });
           break;
 
