@@ -22,6 +22,12 @@ const { handleGeminiAutoReply, handleGeminiCommand } = require('./gemini');
 const { handleAdminCommand } = require('./admin');
 const { handleSocialCommand } = require('./instagram');
 const { handleTikTokCommand } = require('./tiktok');
+const { getCloudMenu, getHelpMenu, sendTapMenu, handleTapMenuReply } = require('./cloud_menu');
+const { handleExtrasCommand } = require('./extras_all');
+const { handleExtrasMore } = require('./extras_more');
+const { handleCloudFileCommand } = require('./cloud_files');
+const { handleAutoSticker, handleStickerReplyCommand } = require('./autosticker');
+const { handleAutoPhotoEdit } = require('./photo_editor');
 
 process.on('unhandledRejection', (err) => {
   console.error('Handled rejection:', err?.message || err);
@@ -52,6 +58,24 @@ function loadDB() {
     if (fs.existsSync(DB_FILE)) return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
   } catch {}
   return { antilink: {}, welcome: {}, notes: {}, afk: {} };
+}
+
+function unwrapMessage(message) {
+  let m = message;
+  while (m) {
+    if (m.ephemeralMessage?.message) {
+      m = m.ephemeralMessage.message;
+    } else if (m.viewOnceMessage?.message) {
+      m = m.viewOnceMessage.message;
+    } else if (m.viewOnceMessageV2?.message) {
+      m = m.viewOnceMessageV2.message;
+    } else if (m.viewOnceMessageV2Extension?.message) {
+      m = m.viewOnceMessageV2Extension.message;
+    } else {
+      break;
+    }
+  }
+  return m || {};
 }
 
 function normalizeNumber(num) {
@@ -154,14 +178,12 @@ let voiceCache = { time: 0, files: [] };
 function getCachedVoiceFiles() {
   if (Date.now() - voiceCache.time < 30000 && voiceCache.files.length) return voiceCache.files;
   if (!fs.existsSync(VOICE_DIR)) return [];
-  voiceCache = { time: Date.now(), files: getCachedVoiceFiles() };
+  voiceCache = { time: Date.now(), files: fs.readdirSync(VOICE_DIR) };
   return voiceCache.files;
 }
 
-
 function getVoiceClip(text) {
   if (!AUTO_VOICE || db.autovoice === false || !fs.existsSync(VOICE_DIR)) return null;
-  if (!AUTO_VOICE || !fs.existsSync(VOICE_DIR)) return null;
   const clean = text.trim().toLowerCase();
   if (!clean || clean.length > 25) return null;
   const files = fs.readdirSync(VOICE_DIR);
@@ -179,27 +201,23 @@ function listVoiceClips() {
 }
 
 // --- Auto-cleanup timer for stale Limo temp files (runs every 1 hour) ---
-const fsCleanup = require('fs');
-const osCleanup = require('os');
-const pathCleanup = require('path');
-
-const TEMP_MAX_AGE_MS = 30 * 60 * 1000; // Older than 30 min (won't touch active downloads)
-const CLEANUP_INTERVAL_MS = 60 * 60 * 1000; // Run every 1 hour
+const TEMP_MAX_AGE_MS = 30 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
 
 function cleanOldTempFiles() {
   try {
-    const tmpDir = osCleanup.tmpdir();
+    const tmpDir = os.tmpdir();
     const now = Date.now();
-    const entries = fsCleanup.readdirSync(tmpDir);
+    const entries = fs.readdirSync(tmpDir);
     let removed = 0;
 
     for (const name of entries) {
       if (!name.startsWith('limo_')) continue;
-      const fullPath = pathCleanup.join(tmpDir, name);
+      const fullPath = path.join(tmpDir, name);
       try {
-        const stat = fsCleanup.statSync(fullPath);
+        const stat = fs.statSync(fullPath);
         if (now - stat.mtimeMs > TEMP_MAX_AGE_MS) {
-          fsCleanup.rmSync(fullPath, { recursive: true, force: true });
+          fs.rmSync(fullPath, { recursive: true, force: true });
           removed++;
         }
       } catch {}
@@ -213,7 +231,7 @@ function cleanOldTempFiles() {
   }
 }
 
-setTimeout(cleanOldTempFiles, 2 * 60 * 1000).unref(); // First check 2 min after startup
+setTimeout(cleanOldTempFiles, 2 * 60 * 1000).unref();
 setInterval(cleanOldTempFiles, CLEANUP_INTERVAL_MS).unref();
 
 async function startLimoBot() {
@@ -269,7 +287,7 @@ async function startLimoBot() {
     }
   });
 
-sock.ev.on('messages.upsert', async ({ messages, type }) => {
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
     for (const msg of messages) {
       handleSingleMessage(sock, msg).catch((err) => console.error('Msg error:', err.message));
@@ -282,14 +300,17 @@ sock.ev.on('messages.upsert', async ({ messages, type }) => {
     await cacheIncomingMessage(msg, db);
     if (msg.key.remoteJid === 'status@broadcast') return;
 
+    const innerMsg = unwrapMessage(msg.message);
+    const effectiveMsg = innerMsg === msg.message ? msg : { ...msg, message: innerMsg };
+
     const from = msg.key.remoteJid;
     const isGroup = from.endsWith('@g.us');
     const sender = msg.key.participant || msg.key.remoteJid;
     const text =
-      msg.message.conversation ||
-      msg.message.extendedTextMessage?.text ||
-      msg.message.imageMessage?.caption ||
-      msg.message.videoMessage?.caption ||
+      innerMsg.conversation ||
+      innerMsg.extendedTextMessage?.text ||
+      innerMsg.imageMessage?.caption ||
+      innerMsg.videoMessage?.caption ||
       '';
 
     const reply = (content, extra = {}) =>
@@ -301,7 +322,7 @@ sock.ev.on('messages.upsert', async ({ messages, type }) => {
       await reply('✨ Welcome back! Your AFK mode is now *OFF*.');
     }
 
-    const mentioned = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+    const mentioned = innerMsg.extendedTextMessage?.contextInfo?.mentionedJid || [];
     for (const jid of mentioned) {
       if (db.afk[jid]) {
         await reply(`💤 @${jid.split('@')[0]} is currently AFK.\n📝 Reason: ${db.afk[jid].reason}`, { mentions: [jid] });
@@ -324,7 +345,26 @@ sock.ev.on('messages.upsert', async ({ messages, type }) => {
         console.error('Antilink error:', err.message);
       }
     }
-if (!text.startsWith(PREFIX)) {
+
+    const isTap = await handleTapMenuReply(sock, from, effectiveMsg, {
+      botName: BOT_NAME,
+      prefix: PREFIX,
+      startTime: START_TIME
+    });
+    if (isTap) return;
+
+    if (!text.startsWith(PREFIX)) {
+      if (await handleAutoPhotoEdit({
+        sock,
+        msg: effectiveMsg,
+        from,
+        isGroup,
+        db,
+        downloadMedia: (m) => downloadMediaBuffer(m.message?.imageMessage || m, 'image')
+      })) return;
+
+      if (await handleAutoSticker({ sock, msg: effectiveMsg, from, isGroup, db })) return;
+
       const clipPath = getVoiceClip(text);
       if (clipPath) {
         await sock.sendMessage(from, {
@@ -336,7 +376,7 @@ if (!text.startsWith(PREFIX)) {
 
       await handleGeminiAutoReply({
         sock,
-        msg,
+        msg: effectiveMsg,
         from,
         text,
         isGroup,
@@ -345,72 +385,27 @@ if (!text.startsWith(PREFIX)) {
       });
       return;
     }
+
     const parts = text.slice(PREFIX.length).trim().split(/\s+/);
     const cmd = (parts[0] || '').toLowerCase();
     const args = parts.slice(1).join(' ');
-    const quoted = msg.message.extendedTextMessage?.contextInfo?.quotedMessage;
+    const quoted = innerMsg.extendedTextMessage?.contextInfo?.quotedMessage;
 
     try {
       switch (cmd) {
         case 'alive':
         case 'hi':
           await reply(
-            `🤖 *${BOT_NAME}* is online!\n━━━━━━━━━━━━━━━━\n👤 Owner: ${OWNER_NAME}\n⏱️ Uptime: ${formatUptime(Date.now() - START_TIME)}\n📖 Type *${PREFIX}menu* for commands.`
+            `🎀 *Hiii! ${BOT_NAME} is right here for you~* ✨\n━━━━━━\n💖 Owner: ${OWNER_NAME}\n⏱️ Awake for: ${formatUptime(Date.now() - START_TIME)}\n📖 Type *${PREFIX}menu* and see what I can do! 🌸`
           );
           break;
 
         case 'ping': {
           const t0 = Date.now();
-          await reply(`⚡ *Pong!* Response: ${Date.now() - t0}ms`);
+          await reply(`⚡ *Pong!* Answered you in ${Date.now() - t0}ms~ 😊💕`);
           break;
         }
 
-  case 'menu':
-        case 'help':
-          await reply(
-            `┏━━━━━━━━━━━━━━━━━━\n` +
-            `┃   🤖 *${db.botName || BOT_NAME} MENU*\n` +
-            `┗━━━━━━━━━━━━━━━━━━\n\n` +
-            `📌 *General*\n` +
-            `• ${PREFIX}alive, ${PREFIX}ping, ${PREFIX}owner\n` +
-            `• ${PREFIX}info, ${PREFIX}runtime, ${PREFIX}time\n\n` +
-            `📥 *Downloaders*\n` +
-            `• ${PREFIX}song / ${PREFIX}play / ${PREFIX}mp3 <name/link>\n` +
-            `• ${PREFIX}spotify <song name>\n` +
-            `• ${PREFIX}video / ${PREFIX}mp4 <name/link>\n` +
-            `• ${PREFIX}tt / ${PREFIX}tiktok <link> [slide | doc]\n` +
-            `• ${PREFIX}ig / ${PREFIX}insta <link> [doc]\n` +
-            `• ${PREFIX}fb / ${PREFIX}facebook <link> [doc]\n` +
-            `• ${PREFIX}pin / ${PREFIX}pinterest <link>\n` +
-            `• ${PREFIX}photo / ${PREFIX}thumb <URL or YT>\n` +
-            `• ${PREFIX}ytinfo <name/link>, ${PREFIX}yts <query>\n\n` +
-            `🔎 *Search & AI*\n` +
-            `• ${PREFIX}google / ${PREFIX}g / ${PREFIX}wiki <query>\n` +
-            `• ${PREFIX}gemini / ${PREFIX}ai <question>\n` +
-            `• ${PREFIX}autoai on/off, ${PREFIX}aireset\n\n` +
-            `👁️ *View-Once & Anti-Delete*\n` +
-            `• ${PREFIX}vv / ${PREFIX}viewonce (reply View-Once)\n` +
-            `• ${PREFIX}antidelete on/off\n` +
-            `• ${PREFIX}antistatus on/off\n\n` +
-            `🛡️ *Group & Moderation*\n` +
-            `• ${PREFIX}groupinfo, ${PREFIX}tagall, ${PREFIX}hidetag\n` +
-            `• ${PREFIX}antilink on/off, ${PREFIX}welcome on/off\n` +
-            `• ${PREFIX}afk <reason>, ${PREFIX}note add/list/clear\n\n` +
-            `🎨 *Media, Smart & Fun*\n` +
-            `• ${PREFIX}sticker (reply img/video), ${PREFIX}toimg\n` +
-            `• ${PREFIX}tts [lang] <text>\n` +
-            `• ${PREFIX}presence typing/recording/off\n` +
-            `• ${PREFIX}autobio on/off\n` +
-            `• ${PREFIX}tr <lang> <text>, ${PREFIX}weather <city>\n` +
-            `• ${PREFIX}dict <word>, ${PREFIX}short <url>\n` +
-            `• ${PREFIX}unit <val> <from> to <to>, ${PREFIX}calc <expr>\n` +
-            `• ${PREFIX}echo <text>, ${PREFIX}joke, ${PREFIX}quote\n` +
-            `• ${PREFIX}flip, ${PREFIX}dice\n\n` +
-            `🔒 *Owner*\n` +
-            `• ${PREFIX}admin / ${PREFIX}panel`
-          );
-          break;
-          
         case 'owner':
           await reply(`👤 *Owner:* ${OWNER_NAME}\n🤖 *Bot:* ${BOT_NAME}`);
           break;
@@ -427,7 +422,7 @@ if (!text.startsWith(PREFIX)) {
         case 'info': {
           const usedMb = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
           await reply(
-            `📊 *${BOT_NAME} Info*\n━━━━━━━━━━━━━━━━\n• Node.js: ${process.version}\n• RAM Used: ${usedMb} MB\n• Uptime: ${formatUptime(Date.now() - START_TIME)}\n• Auto Voice: ${AUTO_VOICE ? 'ON' : 'OFF'}`
+            `📊 *${BOT_NAME} Info*\n━━━━━━━━\n• Node.js: ${process.version}\n• RAM Used: ${usedMb} MB\n• Uptime: ${formatUptime(Date.now() - START_TIME)}\n• Auto Voice: ${AUTO_VOICE ? 'ON' : 'OFF'}`
           );
           break;
         }
@@ -608,8 +603,8 @@ if (!text.startsWith(PREFIX)) {
 
         case 'sticker':
         case 's': {
-          const targetImg = msg.message.imageMessage || quoted?.imageMessage;
-          const targetVid = msg.message.videoMessage || quoted?.videoMessage;
+          const targetImg = innerMsg.imageMessage || quoted?.imageMessage;
+          const targetVid = innerMsg.videoMessage || quoted?.videoMessage;
           if (!targetImg && !targetVid) return reply(`💡 Reply to an image or short video with *${PREFIX}sticker*`);
           const tmpIn = path.join(os.tmpdir(), `limo_in_${Date.now()}`);
           const tmpOut = path.join(os.tmpdir(), `limo_out_${Date.now()}.webp`);
@@ -651,7 +646,7 @@ if (!text.startsWith(PREFIX)) {
           break;
         }
 
-      case 'song':
+        case 'song':
         case 'play':
         case 'spotify':
         case 'mp3':
@@ -663,42 +658,65 @@ if (!text.startsWith(PREFIX)) {
         case 'img':
         case 'thumb':
         case 'ytinfo':
-          await handleDownloadCommand({ sock, from, msg, reply, cmd, args, botName: BOT_NAME });
+          await handleDownloadCommand({ sock, from, msg: effectiveMsg, reply, cmd, args, botName: BOT_NAME });
           break;
 
-       case 'vv':
+        case 'vv':
         case 'viewonce':
         case 'antidelete':
         case 'antistatus':
-          await handleExtraCommand({ sock, from, msg, reply, cmd, args, db, saveDB, botName: BOT_NAME });
+          await handleExtraCommand({ sock, from, msg: effectiveMsg, reply, cmd, args, db, saveDB, botName: BOT_NAME });
           break;
-      case 'pin':
-     case 'pinterest':
-       await handlePinterestCommand({ sock, from, msg, reply, args, botName: BOT_NAME });
-       break;
 
-       case 'google':
-     case 'g':
-     case 'wiki':
-       await handleSearchCommand({ sock, from, msg, reply, args, botName: BOT_NAME });
-       break;
-  case 'gemini':
+        case 'pin':
+        case 'pinterest':
+          await handlePinterestCommand({ sock, from, msg: effectiveMsg, reply, args, botName: BOT_NAME });
+          break;
+
+        case 'google':
+        case 'g':
+        case 'wiki':
+          await handleSearchCommand({ sock, from, msg: effectiveMsg, reply, args, botName: BOT_NAME });
+          break;
+
+        case 'autosticker':
+        case 'addsticker':
+        case 'stickers':
+        case 'stickercount':
+          await handleStickerReplyCommand({
+            sock,
+            msg: effectiveMsg,
+            from,
+            sender,
+            reply,
+            cmd,
+            args,
+            db,
+            saveDB,
+            isBotOwner
+          });
+          break;
+
+        case 'gemini':
         case 'ai':
         case 'autoai':
         case 'aireset':
           await handleGeminiCommand({
             sock,
             from,
-            msg,
+            msg: effectiveMsg,
+            sender,
             reply,
             cmd,
             args,
             db,
             saveDB,
+            isBotOwner,
             botName: BOT_NAME
           });
           break;
-   case 'vs99': {
+
+        case 'vs99': {
           if (!isBotOwner(msg, sender)) {
             console.log('vs99 denied for:', sender);
             break;
@@ -754,12 +772,13 @@ if (!text.startsWith(PREFIX)) {
           );
           break;
         }
-     case 'admin':
+
+        case 'admin':
         case 'panel':
           await handleAdminCommand({
             sock,
             from,
-            msg,
+            msg: effectiveMsg,
             sender,
             reply,
             cmd,
@@ -772,27 +791,141 @@ if (!text.startsWith(PREFIX)) {
             botName: BOT_NAME,
             prefix: PREFIX
           });
-  break;
-       case 'ig':
+          break;
+
+        case 'menu':
+          await sock.sendMessage(
+            from,
+            {
+              text: getHelpMenu(args, { botName: BOT_NAME, prefix: PREFIX, startTime: START_TIME }) +
+                `\n\n📌 *Categories:*\n` +
+                `• *${PREFIX}dlmn*  • *${PREFIX}musicdl*  • *${PREFIX}socialdl*  • *${PREFIX}filedl*\n` +
+                `• *${PREFIX}mediamn*  • *${PREFIX}automn*  • *${PREFIX}infomn*  • *${PREFIX}toolsmn*  • *${PREFIX}mainmn*\n\n` +
+                `Send .help1 for downloader✨\n` +
+                `Send .help2 for System and privacy🎐\n` +
+                `Send .help3 for AI and search Etc.🎀\n` +
+                `\n` +
+                `Ummaaaaa❤️😘`
+            },
+            { quoted: msg }
+          );
+          break;
+
+        case 'help':
+          await sock.sendMessage(
+            from,
+            {
+              text: getHelpMenu(args, { botName: BOT_NAME, prefix: PREFIX, startTime: START_TIME })
+            },
+            { quoted: msg }
+          );
+          break;
+
+        case 'help1':
+          await sock.sendMessage(
+            from,
+            {
+              text: getHelpMenu('1', { botName: BOT_NAME, prefix: PREFIX, startTime: START_TIME })
+            },
+            { quoted: msg }
+          );
+          break;
+
+        case 'help2':
+          await sock.sendMessage(
+            from,
+            {
+              text: getHelpMenu('2', { botName: BOT_NAME, prefix: PREFIX, startTime: START_TIME })
+            },
+            { quoted: msg }
+          );
+          break;
+
+        case 'help3':
+          await sock.sendMessage(
+            from,
+            {
+              text: getHelpMenu('3', { botName: BOT_NAME, prefix: PREFIX, startTime: START_TIME })
+            },
+            { quoted: msg }
+          );
+          break;
+
+        case 'mainmn':
+        case 'dlmn':
+        case 'socialdl':
+        case 'musicdl':
+        case 'filedl':
+        case 'infomn':
+        case 'toolsmn':
+        case 'groupmn':
+        case 'mediamn':
+        case 'automn':
+        case 'callsmn': {
+          const menuText = getCloudMenu(cmd, {
+            botName: BOT_NAME,
+            prefix: PREFIX,
+            startTime: START_TIME
+          });
+          if (menuText) await sock.sendMessage(from, { text: menuText }, { quoted: msg });
+          break;
+        }
+
+        case 'ig':
         case 'insta':
         case 'instagram':
         case 'fb':
         case 'facebook':
         case 'fbvideo':
-          await handleSocialCommand({ sock, from, msg, reply, cmd, args, botName: BOT_NAME });
-          break;
-    case 'tt':
-        case 'tiktok':
-          await handleTikTokCommand({ sock, from, msg, reply, cmd, args, botName: BOT_NAME });
+        case 'threads':
+        case 'thread':
+        case 'th':
+        case 'reddit':
+        case 'rd':
+          await handleSocialCommand({ sock, from, msg: effectiveMsg, reply, cmd, args, botName: BOT_NAME });
           break;
 
-        default:
+        case 'tt':
+        case 'tiktok':
+          await handleTikTokCommand({ sock, from, msg: effectiveMsg, reply, cmd, args, botName: BOT_NAME });
           break;
+
+        case 'mediafire':
+        case 'mf':
+        case 'gdrive':
+        case 'gd':
+        case 'drive':
+        case 'pixeldrain':
+        case 'pd':
+        case 'catbox':
+          await handleCloudFileCommand({ sock, from, msg: effectiveMsg, reply, cmd, args, botName: BOT_NAME });
+          break;
+
+        default: {
+          const handledMore = await handleExtrasMore({
+            sock,
+            from,
+            msg: effectiveMsg,
+            reply,
+            cmd,
+            args,
+            db: typeof db !== 'undefined' ? db : undefined,
+            saveDB: typeof saveDB !== 'undefined' ? saveDB : undefined,
+            startTime: START_TIME,
+            botName: typeof BOT_NAME !== 'undefined' ? BOT_NAME : 'Limo Bot',
+            prefix: typeof PREFIX !== 'undefined' ? PREFIX : '.',
+          });
+          if (!handledMore) {
+            await handleExtrasCommand({ sock, from, msg: effectiveMsg, reply, cmd, args });
+          }
+          break;
+        }
       }
     } catch (err) {
       console.error('Command error:', err.message);
-      await reply('❌ Error running command. Please try again.');
+      await reply(`❌ Error: ${err.message}`);
     }
   }
 }
+
 startLimoBot();

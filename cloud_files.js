@@ -114,9 +114,7 @@ async function resolveGDrive(url) {
     if (ct && !ct.includes('text/html')) mimetype = ct;
     else mimetype = guessMime(fileName);
     if (cl > 0) size = `${(cl / (1024 * 1024)).toFixed(2)} MB`;
-  } catch {
-    // Keep default direct URL even if HEAD is blocked
-  }
+  } catch {}
 
   return { url: directUrl, fileName, size, mimetype };
 }

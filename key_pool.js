@@ -1,10 +1,11 @@
 // key_pool.js — Lazy-loading Multi-Key Auto-Rotation Manager (CommonJS)
+// Reads process.env dynamically so load order before/after dotenv NEVER causes size === 0!
 class KeyPool {
   constructor(name, envVarNames = [], { cooldownMs = 60 * 1000 } = {}) {
     this.name = name;
     this.envVarNames = envVarNames;
     this.cooldownMs = cooldownMs;
-    this.state = new Map();
+    this.state = new Map(); // key -> { coolUntil, failCount }
     this.cursor = 0;
   }
 

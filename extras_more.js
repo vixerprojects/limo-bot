@@ -1,7 +1,5 @@
 // extras_more.js — Low-RAM Working Commands Plugin (CommonJS, Zero Extra npm Packages)
 // Uses only Node built-in modules (os, tls) + already-installed axios.
-// Wire in index.js default: branch (right after extras_all.js):
-//   if (await handleExtrasMore({ sock, from, msg, reply, cmd, args, db, saveDB, startTime, botName, prefix })) return;
 
 const os = require('os');
 const tls = require('tls');
@@ -224,7 +222,7 @@ async function handleExtrasMore({
         `• Name: *${ownerName}*`,
         ownerNum ? `• Number: wa.me/${ownerNum}` : `• Note: Set OWNER_NUMBER in config.env`,
       ];
-      return reply(lines.join('\n')), true;
+      return await reply(lines.join('\n')), true;
     }
 
     if (cmd === 'system') {

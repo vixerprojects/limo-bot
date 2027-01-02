@@ -4,13 +4,42 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+const { rapidApiPool } = require('./key_pool');
+
+let btch = null;
+try {
+  btch = require('btch-downloader');
+} catch {}
 
 const execFileAsync = promisify(execFile);
-const MAX_MEDIA_BYTES = 45 * 1024 * 1024; // 45 MB per file cap for free hosting RAM
+const MAX_MEDIA_BYTES = 45 * 1024 * 1024;
 const MAX_ITEMS = 20;
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+function getYtDlpBin() {
+  const candidates = [
+    path.join(__dirname, 'yt-dlp'),
+    '/home/container/yt-dlp'
+  ];
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) {
+      try { fs.chmodSync(bin, 0o755); } catch {}
+      return bin;
+    }
+  }
+  return 'yt-dlp';
+}
+
+function getCookiesArgs() {
+  const candidates = [
+    path.join(__dirname, 'cookies.txt'),
+    '/home/container/cookies.txt'
+  ];
+  const found = candidates.find((p) => fs.existsSync(p));
+  return found ? ['--cookies', found] : [];
+}
 
 function detectPlatform(url) {
   try {
@@ -19,6 +48,8 @@ function detectPlatform(url) {
     const host = u.hostname.toLowerCase();
     if (/(^|\.)instagram\.com$/.test(host)) return 'instagram';
     if (/(^|\.)(facebook\.com|fb\.watch|fb\.com)$/.test(host)) return 'facebook';
+    if (/(^|\.)(threads\.net|threads\.com)$/.test(host)) return 'threads';
+    if (/(^|\.)(reddit\.com|redd\.it)$/.test(host)) return 'reddit';
     return null;
   } catch {
     return null;
@@ -37,6 +68,7 @@ function decodeHtmlUrl(raw) {
     .replace(/&amp;/g, '&')
     .replace(/\\u0026/g, '&')
     .replace(/\\u0025/g, '%')
+    .replace(/\\u002F/gi, '/')
     .replace(/\\\//g, '/')
     .replace(/\\"/g, '"')
     .trim();
@@ -169,25 +201,77 @@ async function downloadBuffer(url, referer = 'https://www.instagram.com/', timeo
   return { buffer, contentType };
 }
 
+function collectBtchMedia(obj, out = []) {
+  if (!obj) return out;
+  if (typeof obj === 'string' && /^https?:\/\//i.test(obj)) {
+    if (/threads\.(com|net)\/(share|@)/i.test(obj)) return out;
+    const isVid = /\.(mp4|mov|webm)(\?|$)/i.test(obj) || /video/i.test(obj);
+    out.push({ url: obj, type: isVid ? 'video' : 'image' });
+    return out;
+  }
+  if (Array.isArray(obj)) {
+    for (const item of obj) collectBtchMedia(item, out);
+    return out;
+  }
+  if (typeof obj === 'object') {
+    const objType = String(obj.type || obj.extension || '').toLowerCase();
+    if (obj.url && typeof obj.url === 'string' && /^https?:\/\//i.test(obj.url) && !/threads\.(com|net)\/(share|@)/i.test(obj.url)) {
+      const isVid = /video|mp4|mov|webm/.test(objType) || /\.(mp4|mov|webm)(\?|$)/i.test(obj.url);
+      out.push({ url: obj.url, type: isVid ? 'video' : 'image' });
+    }
+    for (const key of ['medias', 'video', 'video_url', 'videos', 'download_url', 'media', 'result', 'data', 'image', 'images', 'image_urls']) {
+      if (obj[key]) collectBtchMedia(obj[key], out);
+    }
+  }
+  return out;
+}
+
+async function tryThreadsBtch(url) {
+  if (!btch?.threads) return null;
+  try {
+    const cleanUrl = url.split('?')[0].replace(/threads\.com/i, 'threads.net');
+    const data = await btch.threads(cleanUrl);
+    console.log('[Threads BTCH]:', JSON.stringify(data).slice(0, 250));
+    if (data?.result?.type === 'error' || data?.result?.status >= 400) return null;
+    const items = dedupeMedia(collectBtchMedia(data));
+    const videos = items.filter((i) => i.type === 'video');
+    return videos.length ? videos : (items.length ? items : null);
+  } catch (err) {
+    console.error('[Threads BTCH Error]:', err.message);
+    return null;
+  }
+}
+
 async function tryYtDlpAll(url) {
+  const bin = getYtDlpBin();
+  const targetUrl = /threads\.(com|net)/i.test(url)
+    ? url.split('?')[0].replace(/threads\.com/i, 'threads.net')
+    : url;
   const tmpDir = path.join(os.tmpdir(), `limo_social_${Date.now()}_${Math.floor(Math.random() * 1000)}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   try {
     await execFileAsync(
-      'yt-dlp',
+      bin,
       [
         '--no-warnings',
-        '--yes-playlist',
+        '--no-check-certificates',
+        '--geo-bypass',
+        '--force-ipv4',
+        ...getCookiesArgs(),
         '--max-downloads',
         String(MAX_ITEMS),
         '-f',
-        'best[filesize<45M]/best',
+        'best[ext=mp4][filesize<45M]/bv*[ext=mp4][filesize<45M]+ba[ext=m4a]/best[filesize<45M]/best',
+        '--merge-output-format',
+        'mp4',
         '-o',
         path.join(tmpDir, 'item_%(autonumber)02d.%(ext)s'),
-        url
+        targetUrl
       ],
-      { timeout: 90000 }
-    ).catch(() => {});
+      { timeout: 120000 }
+    ).catch((err) => {
+      console.error('[Social yt-dlp Error]:', String(err?.stderr || err?.message).slice(0, 300));
+    });
 
     const files = fs
       .readdirSync(tmpDir)
@@ -219,8 +303,7 @@ async function tryYtDlpAll(url) {
 }
 
 async function tryInstagramRapidApi(url) {
-  const apiKey = process.env.RAPIDAPI_KEY;
-  if (!apiKey) return null;
+  if (!rapidApiPool.size) return null;
 
   const host =
     process.env.RAPIDAPI_IG_HOST ||
@@ -229,14 +312,16 @@ async function tryInstagramRapidApi(url) {
     process.env.RAPIDAPI_IG_URL || `https://${host}/convert`;
 
   try {
-    const res = await axios.get(endpoint, {
-      params: { url },
-      timeout: 25000,
-      headers: {
-        'x-rapidapi-key': apiKey,
-        'x-rapidapi-host': host
-      }
-    });
+    const res = await rapidApiPool.run((apiKey) =>
+      axios.get(endpoint, {
+        params: { url },
+        timeout: 25000,
+        headers: {
+          'x-rapidapi-key': apiKey,
+          'x-rapidapi-host': host
+        }
+      })
+    );
 
     const media = res.data?.media;
     if (!Array.isArray(media) || !media.length) return null;
@@ -252,6 +337,42 @@ async function tryInstagramRapidApi(url) {
     return unique.length ? unique : null;
   } catch (err) {
     console.error('RapidAPI IG error:', err.response?.status || '', err.response?.data?.message || err.message);
+    return null;
+  }
+}
+
+async function tryThreadsRapidApi(url) {
+  if (!rapidApiPool.size) return null;
+
+  const host =
+    process.env.RAPIDAPI_THREADS_HOST ||
+    process.env.RAPIDAPI_IG_HOST ||
+    '';
+  const endpoint =
+    process.env.RAPIDAPI_THREADS_URL ||
+    (host ? `https://${host}/convert` : '');
+
+  if (!host || !endpoint) return null;
+
+  try {
+    const cleanUrl = url.split('?')[0];
+    const res = await rapidApiPool.run((apiKey) =>
+      axios.get(endpoint, {
+        params: { url: cleanUrl },
+        timeout: 20000,
+        headers: {
+          'x-rapidapi-key': apiKey,
+          'x-rapidapi-host': host
+        }
+      })
+    );
+
+    console.log('[Threads RapidAPI]:', JSON.stringify(res.data).slice(0, 1000));
+    const items = dedupeMedia(collectBtchMedia(res.data));
+    const videos = items.filter((i) => i.type === 'video');
+    return videos.length ? videos : (items.length ? items : null);
+  } catch (err) {
+    console.error('[Threads RapidAPI Error]:', err.response?.status || '', err.response?.data?.message || err.message);
     return null;
   }
 }
@@ -348,17 +469,9 @@ async function tryFacebookMeta(url) {
         ...html.matchAll(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']/gi)
       ].map((m) => ({ url: decodeHtmlUrl(m[1]), type: 'video' }));
 
-      if (hdVideos.length) {
-        collected.push(...hdVideos);
-      } else if (sdVideos.length) {
-        collected.push(...sdVideos);
-      }
-
+      if (hdVideos.length) collected.push(...hdVideos);
+      else if (sdVideos.length) collected.push(...sdVideos);
       if (collected.length) break;
-
-      if (/login\.php|id="login_form"/i.test(html)) {
-        console.log('FB debug: login wall on', target);
-      }
     } catch {
       continue;
     }
@@ -366,10 +479,7 @@ async function tryFacebookMeta(url) {
 
   if (!collected.length) {
     try {
-      const res = await axios.get(resolved, {
-        timeout: 15000,
-        headers: { 'User-Agent': BROWSER_UA }
-      });
+      const res = await axios.get(resolved, { timeout: 15000, headers: { 'User-Agent': BROWSER_UA } });
       const html = String(res.data || '');
       const imgs = [...html.matchAll(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/gi)]
         .map((m) => ({ url: decodeHtmlUrl(m[1]), type: 'image' }));
@@ -379,6 +489,72 @@ async function tryFacebookMeta(url) {
 
   const unique = dedupeMedia(collected);
   return unique.length ? unique : null;
+}
+
+async function tryThreadsMeta(url) {
+  let fallbackImages = [];
+  const uas = [
+    BROWSER_UA,
+    'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)'
+  ];
+
+  for (const ua of uas) {
+    try {
+      const res = await axios.get(url, {
+        timeout: 20000,
+        maxRedirects: 6,
+        headers: {
+          'User-Agent': ua,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9'
+        },
+        validateStatus: () => true
+      });
+      const html = String(res.data || '');
+
+      const videos = [
+        ...html.matchAll(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']/gi),
+        ...html.matchAll(/"video_versions"\s*:\s*\[\s*\{[^}]*?"url"\s*:\s*"([^"]+)"/gi),
+        ...html.matchAll(/"video_url"\s*:\s*"([^"]+)"/gi),
+        ...html.matchAll(/"playback_url"\s*:\s*"([^"]+)"/gi)
+      ].map((m) => ({ url: decodeHtmlUrl(m[1]), type: 'video' }));
+
+      if (videos.length) {
+        return { videos: dedupeMedia(videos), images: [] };
+      }
+
+      if (!fallbackImages.length) {
+        const imgs = [
+          ...html.matchAll(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/gi)
+        ].map((m) => ({ url: decodeHtmlUrl(m[1]), type: 'image' }));
+        fallbackImages = dedupeMedia(imgs);
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return { videos: [], images: fallbackImages };
+}
+
+async function tryRedditMeta(url) {
+  try {
+    const clean = url.split('?')[0].replace(/\/+$/, '');
+    const jsonUrl = clean.endsWith('.json') ? clean : `${clean}.json`;
+    const res = await axios.get(jsonUrl, {
+      timeout: 15000,
+      headers: { 'User-Agent': BROWSER_UA }
+    });
+    const post = res.data?.[0]?.data?.children?.[0]?.data;
+    if (!post) return null;
+    const img = post.url_overridden_by_dest || post.url || '';
+    if (/\.(jpe?g|png|webp)$/i.test(img)) {
+      return [{ url: img, type: 'image' }];
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 async function sendMediaItem({ sock, from, msg, buffer, isVideo, mimetype, filename, asDoc, caption }) {
@@ -411,54 +587,58 @@ async function sendMediaItem({ sock, from, msg, buffer, isVideo, mimetype, filen
   }
 }
 
+const PLATFORM_INFO = {
+  instagram: { label: 'Instagram', icon: '📸', usage: '.ig', referer: 'https://www.instagram.com/', ex: '.ig https://www.instagram.com/p/... doc' },
+  facebook: { label: 'Facebook', icon: '📘', usage: '.fb', referer: 'https://www.facebook.com/', ex: '.fb https://fb.watch/... doc' },
+  threads: { label: 'Threads', icon: '🧵', usage: '.threads', referer: 'https://www.threads.net/', ex: '.threads https://www.threads.net/@.../post/...' },
+  reddit: { label: 'Reddit', icon: '👽', usage: '.reddit', referer: 'https://www.reddit.com/', ex: '.reddit https://www.reddit.com/r/...' }
+};
+
 async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName = 'Limo Bot' }) {
   const isIgCmd = ['ig', 'insta', 'instagram'].includes(cmd);
   const isFbCmd = ['fb', 'facebook', 'fbvideo'].includes(cmd);
-  if (!isIgCmd && !isFbCmd) return false;
+  const isThCmd = ['threads', 'thread', 'th'].includes(cmd);
+  const isRdCmd = ['reddit', 'rd'].includes(cmd);
+  if (!isIgCmd && !isFbCmd && !isThCmd && !isRdCmd) return false;
 
-  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
   const url = tokens.find((t) => /^https?:\/\//i.test(t)) || '';
   const asDoc = tokens.some((t) => ['doc', 'document', 'hd', 'full', 'orig'].includes(t.toLowerCase()));
   const platform = detectPlatform(url);
-  const expectedLabel = isFbCmd ? 'Facebook' : 'Instagram';
-  const expectedCmd = isFbCmd ? '.fb' : '.ig';
+  const expectedKey = isFbCmd ? 'facebook' : isThCmd ? 'threads' : isRdCmd ? 'reddit' : 'instagram';
+  const expected = PLATFORM_INFO[expectedKey];
 
   if (!url || !platform) {
     await reply(
-      `📥 *${expectedLabel} Downloader*\n` +
+      `🎀 *${expected.label} Downloader* ✨\n` +
       `━━━━━━━━━━━━━━━━\n` +
-      `• *${expectedCmd} <URL>* — All photos/videos\n` +
-      `• *${expectedCmd} <URL> doc* — Uncompressed full resolution\n` +
-      (isFbCmd
-        ? `Example: *.fb https://fb.watch/... doc*`
-        : `Example: *.ig https://www.instagram.com/p/... doc*`)
+      `Hey! Send me a link like this and I'll grab it for you~ 💕\n\n` +
+      `• *${expected.usage} <URL>* — All photos & videos\n` +
+      `• *${expected.usage} <URL> doc* — Full HD quality\n` +
+      `Ex: *${expected.ex}* 🌸`
     );
     return true;
   }
 
-  const label = platform === 'facebook' ? 'Facebook' : 'Instagram';
-  const icon = platform === 'facebook' ? '📘' : '📸';
-  const referer = platform === 'facebook' ? 'https://www.facebook.com/' : 'https://www.instagram.com/';
+  const { label, icon, referer } = PLATFORM_INFO[platform];
 
   const statusMsg = await sock.sendMessage(
     from,
-    { text: `🔍 *Searching ${label}...*\n━━━━━━━━━━━━━━━━\n🔗 Checking full-resolution files` },
+    { text: `🔍 *Peek-a-boo! Checking ${label}...* 🌸\n━━━━━━━━━━━━━━━━\nHold on a sec, looking for your files~ ✨` },
     { quoted: msg }
   );
   const statusKey = statusMsg?.key;
 
   try {
-    await editStatus(sock, from, statusKey, `📥 *Downloading...*\n━━━━━━━━━━━━━━━━\n⏳ Fetching all ${label} media`);
+    await editStatus(
+      sock, from, statusKey,
+      `📥 *Grabbing your ${label} media...* 💖\n━━━━━━━━━━━━━━━━\nAlmost there, stay cute~ ⏳`
+    );
 
-    if (platform === 'instagram' && process.env.RAPIDAPI_KEY) {
+    // 1. Instagram RapidAPI (if configured)
+    if (platform === 'instagram' && rapidApiPool.size) {
       const rapidItems = await tryInstagramRapidApi(url);
       if (rapidItems?.length) {
-        await editStatus(
-          sock,
-          from,
-          statusKey,
-          `📤 *Uploading...*\n━━━━━━━━━━━━━━━━\n📦 Found ${rapidItems.length} HD file(s)${asDoc ? ' (Full Res Doc)' : ''}`
-        );
         let sent = 0;
         for (let i = 0; i < rapidItems.length; i++) {
           const item = rapidItems[i];
@@ -467,75 +647,109 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
           const isVideo = item.type === 'video' || dl.contentType.includes('video');
           const ext = isVideo ? '.mp4' : dl.contentType.includes('png') ? '.png' : '.jpg';
           await sendMediaItem({
-            sock,
-            from,
-            msg,
-            buffer: dl.buffer,
-            isVideo,
+            sock, from, msg,
+            buffer: dl.buffer, isVideo,
             mimetype: isVideo ? 'video/mp4' : dl.contentType || 'image/jpeg',
             filename: `instagram_${sent + 1}${ext}`,
             asDoc,
-            caption: sent === 0 ? `${icon} *Instagram (${rapidItems.length} HD files)*\n━━━━━━━━━━━━━━━━\n✨ Downloaded by *${botName}*` : ''
+            caption: sent === 0
+              ? `${icon} *Here you go!* (${rapidItems.length} HD file${rapidItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+              : ''
           });
           sent++;
         }
         await editStatus(
-          sock,
-          from,
-          statusKey,
-          sent ? `✅ *Completed!*\n━━━━━━━━━━━━━━━━\n${icon} Sent ${sent} HD file(s)` : `❌ *Download failed*\n━━━━━━━━━━━━━━━━\nCould not download media files.`
+          sock, from, statusKey,
+          sent
+            ? `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${sent} HD file(s)~ 💕`
+            : `😢 *Oopsie, download failed!*\n━━━━━━━━━━━━━━━━\nCouldn't grab those media files right now. Wanna try again? 💕`
         );
         return true;
       }
     }
 
+    // 1.5 Threads fast direct API (RapidAPI first, then BTCH fallback — low CPU)
+    if (platform === 'threads') {
+      const apiItems = (await tryThreadsRapidApi(url)) || (await tryThreadsBtch(url));
+      if (apiItems?.length) {
+        let sent = 0;
+        for (let i = 0; i < apiItems.length; i++) {
+          const item = apiItems[i];
+          const dl = await downloadBuffer(item.url, referer).catch(() => null);
+          if (!dl) continue;
+          const isVideo = item.type === 'video' || dl.contentType.includes('video');
+          const ext = isVideo ? '.mp4' : dl.contentType.includes('png') ? '.png' : '.jpg';
+          await sendMediaItem({
+            sock, from, msg,
+            buffer: dl.buffer, isVideo,
+            mimetype: isVideo ? 'video/mp4' : dl.contentType || 'image/jpeg',
+            filename: `threads_${sent + 1}${ext}`,
+            asDoc,
+            caption: sent === 0
+              ? `${icon} *Here you go!* (${apiItems.length} file${apiItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+              : ''
+          });
+          sent++;
+        }
+        if (sent) {
+          await editStatus(
+            sock, from, statusKey,
+            `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${sent} file(s)~ 💕`
+          );
+          return true;
+        }
+      }
+    }
+
+    // 2. yt-dlp fallback
     const ytdlpItems = await tryYtDlpAll(url);
     if (ytdlpItems?.length) {
       await editStatus(
-        sock,
-        from,
-        statusKey,
-        `📤 *Uploading...*\n━━━━━━━━━━━━━━━━\n📦 Sending ${ytdlpItems.length} file(s)${asDoc ? ' (Full Res Doc)' : ''}`
+        sock, from, statusKey,
+        `📤 *Sending it right over!* 🎀\n━━━━━━━━━━━━━━━━\nPacking ${ytdlpItems.length} file(s) for you${asDoc ? ' in Full HD' : ''}~ 💕`
       );
       for (let i = 0; i < ytdlpItems.length; i++) {
         const it = ytdlpItems[i];
         await sendMediaItem({
-          sock,
-          from,
-          msg,
+          sock, from, msg,
           buffer: it.buffer,
           isVideo: it.type === 'video',
           mimetype: it.mimetype,
           filename: `${platform}_${i + 1}${it.type === 'video' ? '.mp4' : '.jpg'}`,
           asDoc,
-          caption: i === 0 ? `${icon} *${label} (${ytdlpItems.length} files)*\n━━━━━━━━━━━━━━━━\n✨ Downloaded by *${botName}*` : ''
+          caption: i === 0
+            ? `${icon} *Here you go!* (${ytdlpItems.length} file${ytdlpItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+            : ''
         });
       }
       await editStatus(
-        sock,
-        from,
-        statusKey,
-        `✅ *Completed!*\n━━━━━━━━━━━━━━━━\n${icon} Sent ${ytdlpItems.length} file(s)`
+        sock, from, statusKey,
+        `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${ytdlpItems.length} file(s)~ 💕`
       );
       return true;
     }
 
-    const items = platform === 'facebook' ? await tryFacebookMeta(url) : await tryInstagramMeta(url);
+    // 3. Meta / JSON fallback
+    let items = null;
+    if (platform === 'facebook') items = await tryFacebookMeta(url);
+    else if (platform === 'instagram') items = await tryInstagramMeta(url);
+    else if (platform === 'reddit') items = await tryRedditMeta(url);
+    else if (platform === 'threads') {
+      const th = await tryThreadsMeta(url);
+      items = th.videos.length ? th.videos : th.images;
+    }
+
     if (!items?.length) {
       await editStatus(
-        sock,
-        from,
-        statusKey,
-        `❌ *Could not fetch this ${label} link*\n━━━━━━━━━━━━━━━━\nMake sure the post/video is *public* (Instagram blocks login-walled carousels on anonymous IPs).`
+        sock, from, statusKey,
+        `🥺 *Aww, I couldn't open that ${label} link...*\n━━━━━━━━━━━━━━━━\nMake sure the post is *public* so I can see it, okay? (or add \`cookies.txt\`) 🌸`
       );
       return true;
     }
 
     await editStatus(
-      sock,
-      from,
-      statusKey,
-      `📤 *Uploading...*\n━━━━━━━━━━━━━━━━\n📦 Found ${items.length} file(s)${asDoc ? ' (Full Res Doc)' : ''}`
+      sock, from, statusKey,
+      `📤 *Sending it right over!* 🎀\n━━━━━━━━━━━━━━━━\nFound ${items.length} file(s) for you${asDoc ? ' in Full HD' : ''}~ 💕`
     );
 
     let sent = 0;
@@ -543,44 +757,31 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
       const item = items[i];
       const dl = await downloadBuffer(item.url, referer).catch(() => null);
       if (!dl) continue;
-
       const isVideo = item.type === 'video' || dl.contentType.includes('video');
-      const ext = isVideo ? '.mp4' : dl.contentType.includes('png') ? '.png' : '.jpg';
+      const ext = isVideo ? '.mp4' : dl.contentType || 'image/jpeg';
       await sendMediaItem({
-        sock,
-        from,
-        msg,
-        buffer: dl.buffer,
-        isVideo,
+        sock, from, msg,
+        buffer: dl.buffer, isVideo,
         mimetype: isVideo ? 'video/mp4' : dl.contentType || 'image/jpeg',
         filename: `${platform}_${sent + 1}${ext}`,
         asDoc,
-        caption: sent === 0 ? `${icon} *${label} (${items.length} files)*\n━━━━━━━━━━━━━━━━\n✨ Downloaded by *${botName}*` : ''
+        caption: sent === 0
+          ? `${icon} *Here you go!* (${items.length} file${items.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+          : ''
       });
       sent++;
     }
 
-    if (!sent) {
-      await editStatus(
-        sock,
-        from,
-        statusKey,
-        `❌ *Download failed*\n━━━━━━━━━━━━━━━━\n${label} blocked direct download for this link.`
-      );
-    } else {
-      await editStatus(
-        sock,
-        from,
-        statusKey,
-        `✅ *Completed!*\n━━━━━━━━━━━━━━━━\n${icon} Sent ${sent} file(s)`
-      );
-    }
+    await editStatus(
+      sock, from, statusKey,
+      sent
+        ? `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${sent} file(s)~ 💕`
+        : `😢 *Oopsie, download failed!*\n━━━━━━━━━━━━━━━━\n${label} didn't let me grab this one right now. Wanna try again? 💕`
+    );
   } catch (err) {
     await editStatus(
-      sock,
-      from,
-      statusKey,
-      `❌ *${label} Error*\n━━━━━━━━━━━━━━━━\n_${err.message.split('\n')[0]}_`
+      sock, from, statusKey,
+      `🙈 *Oh no, something went wrong on ${label}!*\n━━━━━━━━━━━━━━━━\n_${err.message.split('\n')[0]}_`
     );
   }
 
@@ -591,3 +792,4 @@ module.exports = {
   handleInstagramCommand: handleSocialCommand,
   handleSocialCommand
 };
+
