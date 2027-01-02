@@ -5,6 +5,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { rapidApiPool } = require('./key_pool');
+const { askReply } = require('./replyStore');
 
 let btch = null;
 try {
@@ -594,37 +595,12 @@ const PLATFORM_INFO = {
   reddit: { label: 'Reddit', icon: '👽', usage: '.reddit', referer: 'https://www.reddit.com/', ex: '.reddit https://www.reddit.com/r/...' }
 };
 
-async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName = 'Limo Bot' }) {
-  const isIgCmd = ['ig', 'insta', 'instagram'].includes(cmd);
-  const isFbCmd = ['fb', 'facebook', 'fbvideo'].includes(cmd);
-  const isThCmd = ['threads', 'thread', 'th'].includes(cmd);
-  const isRdCmd = ['reddit', 'rd'].includes(cmd);
-  if (!isIgCmd && !isFbCmd && !isThCmd && !isRdCmd) return false;
-
-  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
-  const url = tokens.find((t) => /^https?:\/\//i.test(t)) || '';
-  const asDoc = tokens.some((t) => ['doc', 'document', 'hd', 'full', 'orig'].includes(t.toLowerCase()));
-  const platform = detectPlatform(url);
-  const expectedKey = isFbCmd ? 'facebook' : isThCmd ? 'threads' : isRdCmd ? 'reddit' : 'instagram';
-  const expected = PLATFORM_INFO[expectedKey];
-
-  if (!url || !platform) {
-    await reply(
-      `🎀 *${expected.label} Downloader* ✨\n` +
-      `━━━━━━━━━━━━━━━━\n` +
-      `Hey! Send me a link like this and I'll grab it for you~ 💕\n\n` +
-      `• *${expected.usage} <URL>* — All photos & videos\n` +
-      `• *${expected.usage} <URL> doc* — Full HD quality\n` +
-      `Ex: *${expected.ex}* 🌸`
-    );
-    return true;
-  }
-
+async function runSocialDownload({ sock, from, msg, url, platform, asDoc, botName }) {
   const { label, icon, referer } = PLATFORM_INFO[platform];
 
   const statusMsg = await sock.sendMessage(
     from,
-    { text: `🔍 *Peek-a-boo! Checking ${label}...* 🌸\n━━━━━━━━━━━━━━━━\nHold on a sec, looking for your files~ ✨` },
+    { text: `🔍 *Peek-a-boo! Checking ${label}...* 🌸\n━━━━━━━━\nHold on a sec, looking for your files~ ✨` },
     { quoted: msg }
   );
   const statusKey = statusMsg?.key;
@@ -632,10 +608,10 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
   try {
     await editStatus(
       sock, from, statusKey,
-      `📥 *Grabbing your ${label} media...* 💖\n━━━━━━━━━━━━━━━━\nAlmost there, stay cute~ ⏳`
+      `📥 *Grabbing your ${label} media...* 💖\n━━━━━━━━\nAlmost there, stay cute~ ⏳`
     );
 
-    // 1. Instagram RapidAPI (if configured)
+    // 1. Instagram RapidAPI (posts, reels & stories)
     if (platform === 'instagram' && rapidApiPool.size) {
       const rapidItems = await tryInstagramRapidApi(url);
       if (rapidItems?.length) {
@@ -653,7 +629,7 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
             filename: `instagram_${sent + 1}${ext}`,
             asDoc,
             caption: sent === 0
-              ? `${icon} *Here you go!* (${rapidItems.length} HD file${rapidItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+              ? `${icon} *Here you go!* (${rapidItems.length} HD file${rapidItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
               : ''
           });
           sent++;
@@ -661,14 +637,14 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
         await editStatus(
           sock, from, statusKey,
           sent
-            ? `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${sent} HD file(s)~ 💕`
-            : `😢 *Oopsie, download failed!*\n━━━━━━━━━━━━━━━━\nCouldn't grab those media files right now. Wanna try again? 💕`
+            ? `✅ *All done, enjoy!* 🎀\n━━━━━━━━\n${icon} Sent you ${sent} HD file(s)~ 💕`
+            : `😢 *Oopsie, download failed!*\n━━━━━━━━\nCouldn't grab those media files right now. Wanna try again? 💕`
         );
         return true;
       }
     }
 
-    // 1.5 Threads fast direct API (RapidAPI first, then BTCH fallback — low CPU)
+    // 1.5 Threads fast direct API (RapidAPI first, then BTCH fallback)
     if (platform === 'threads') {
       const apiItems = (await tryThreadsRapidApi(url)) || (await tryThreadsBtch(url));
       if (apiItems?.length) {
@@ -686,7 +662,7 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
             filename: `threads_${sent + 1}${ext}`,
             asDoc,
             caption: sent === 0
-              ? `${icon} *Here you go!* (${apiItems.length} file${apiItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+              ? `${icon} *Here you go!* (${apiItems.length} file${apiItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
               : ''
           });
           sent++;
@@ -694,7 +670,7 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
         if (sent) {
           await editStatus(
             sock, from, statusKey,
-            `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${sent} file(s)~ 💕`
+            `✅ *All done, enjoy!* 🎀\n━━━━━━━━\n${icon} Sent you ${sent} file(s)~ 💕`
           );
           return true;
         }
@@ -706,7 +682,7 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
     if (ytdlpItems?.length) {
       await editStatus(
         sock, from, statusKey,
-        `📤 *Sending it right over!* 🎀\n━━━━━━━━━━━━━━━━\nPacking ${ytdlpItems.length} file(s) for you${asDoc ? ' in Full HD' : ''}~ 💕`
+        `📤 *Sending it right over!* 🎀\n━━━━━━━━\nPacking ${ytdlpItems.length} file(s) for you${asDoc ? ' in Full HD' : ''}~ 💕`
       );
       for (let i = 0; i < ytdlpItems.length; i++) {
         const it = ytdlpItems[i];
@@ -718,13 +694,13 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
           filename: `${platform}_${i + 1}${it.type === 'video' ? '.mp4' : '.jpg'}`,
           asDoc,
           caption: i === 0
-            ? `${icon} *Here you go!* (${ytdlpItems.length} file${ytdlpItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+            ? `${icon} *Here you go!* (${ytdlpItems.length} file${ytdlpItems.length > 1 ? 's' : ''}) ✨\n━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
             : ''
         });
       }
       await editStatus(
         sock, from, statusKey,
-        `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${ytdlpItems.length} file(s)~ 💕`
+        `✅ *All done, enjoy!* 🎀\n━━━━━━━━\n${icon} Sent you ${ytdlpItems.length} file(s)~ 💕`
       );
       return true;
     }
@@ -742,14 +718,14 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
     if (!items?.length) {
       await editStatus(
         sock, from, statusKey,
-        `🥺 *Aww, I couldn't open that ${label} link...*\n━━━━━━━━━━━━━━━━\nMake sure the post is *public* so I can see it, okay? (or add \`cookies.txt\`) 🌸`
+        `🥺 *Aww, I couldn't open that ${label} link...*\n━━━━━━━━\nMake sure the post/story is *public* so I can see it, okay? (or add \`cookies.txt\`) 🌸`
       );
       return true;
     }
 
     await editStatus(
       sock, from, statusKey,
-      `📤 *Sending it right over!* 🎀\n━━━━━━━━━━━━━━━━\nFound ${items.length} file(s) for you${asDoc ? ' in Full HD' : ''}~ 💕`
+      `📤 *Sending it right over!* 🎀\n━━━━━━━━\nFound ${items.length} file(s) for you${asDoc ? ' in Full HD' : ''}~ 💕`
     );
 
     let sent = 0;
@@ -766,7 +742,7 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
         filename: `${platform}_${sent + 1}${ext}`,
         asDoc,
         caption: sent === 0
-          ? `${icon} *Here you go!* (${items.length} file${items.length > 1 ? 's' : ''}) ✨\n━━━━━━━━━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
+          ? `${icon} *Here you go!* (${items.length} file${items.length > 1 ? 's' : ''}) ✨\n━━━━━━━━\n💖 Lovingly fetched by *${botName}* 🌸`
           : ''
       });
       sent++;
@@ -775,15 +751,73 @@ async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName 
     await editStatus(
       sock, from, statusKey,
       sent
-        ? `✅ *All done, enjoy!* 🎀\n━━━━━━━━━━━━━━━━\n${icon} Sent you ${sent} file(s)~ 💕`
-        : `😢 *Oopsie, download failed!*\n━━━━━━━━━━━━━━━━\n${label} didn't let me grab this one right now. Wanna try again? 💕`
+        ? `✅ *All done, enjoy!* 🎀\n━━━━━━━━\n${icon} Sent you ${sent} file(s)~ 💕`
+        : `😢 *Oopsie, download failed!*\n━━━━━━━━\n${label} didn't let me grab this one right now. Wanna try again? 💕`
     );
   } catch (err) {
     await editStatus(
       sock, from, statusKey,
-      `🙈 *Oh no, something went wrong on ${label}!*\n━━━━━━━━━━━━━━━━\n_${err.message.split('\n')[0]}_`
+      `🙈 *Oh no, something went wrong on ${label}!*\n━━━━━━━━\n_${err.message.split('\n')[0]}_`
     );
   }
+
+  return true;
+}
+
+async function handleSocialCommand({ sock, from, msg, reply, cmd, args, botName = 'Limo Bot' }) {
+  const isStoryCmd = ['story', 'igstory', 'stories'].includes(cmd);
+  const isIgCmd = ['ig', 'insta', 'instagram'].includes(cmd) || isStoryCmd;
+  const isFbCmd = ['fb', 'facebook', 'fbvideo'].includes(cmd);
+  const isThCmd = ['threads', 'thread', 'th'].includes(cmd);
+  const isRdCmd = ['reddit', 'rd'].includes(cmd);
+  if (!isIgCmd && !isFbCmd && !isThCmd && !isRdCmd) return false;
+
+  const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+  let url = tokens.find((t) => /^https?:\/\//i.test(t)) || '';
+
+  // .story username හෝ .story @username දැම්මොත් story URL එක හදන්න
+  if (isStoryCmd && !url && tokens[0]) {
+    const username = tokens[0].replace(/^@/, '').replace(/[^a-zA-Z0-9._]/g, '');
+    if (username) url = `https://www.instagram.com/stories/${username}/`;
+  }
+
+  const hasDocArg = tokens.some((t) => ['doc', 'document', 'hd', 'full', 'orig'].includes(t.toLowerCase()));
+  const platform = detectPlatform(url);
+  const expectedKey = isFbCmd ? 'facebook' : isThCmd ? 'threads' : isRdCmd ? 'reddit' : 'instagram';
+  const expected = PLATFORM_INFO[expectedKey];
+
+  if (!url || !platform) {
+    await reply(
+      isStoryCmd
+        ? `🎀 *Instagram Story Downloader* ✨\n━━━━━━━━\n• *.story <username>*\n• *.story <story URL>*\n• *.story <username> doc* — Full HD`
+        : `🎀 *${expected.label} Downloader* ✨\n━━━━━━━━\nHey! Send me a link like this and I'll grab it for you~ 💕\n\n• *${expected.usage} <URL>* — All photos & videos\n• *${expected.usage} <URL> doc* — Full HD quality\nEx: *${expected.ex}* 🌸`
+    );
+    return true;
+  }
+
+  if (hasDocArg) {
+    return runSocialDownload({ sock, from, msg, url, platform, asDoc: true, botName });
+  }
+
+  const { label, icon } = PLATFORM_INFO[platform];
+  const menuText =
+    `${icon} *${isStoryCmd ? 'Instagram Story' : label}*\n` +
+    `━━━━━━━━\n` +
+    `1. Normal\n` +
+    `2. HD (Document)\n\n` +
+    `Reply with number`;
+
+  await askReply(sock, from, msg, menuText, async (choice, replyMsg) => {
+    await runSocialDownload({
+      sock,
+      from,
+      msg: replyMsg,
+      url,
+      platform,
+      asDoc: choice === 2,
+      botName
+    });
+  });
 
   return true;
 }
@@ -792,4 +826,3 @@ module.exports = {
   handleInstagramCommand: handleSocialCommand,
   handleSocialCommand
 };
-
