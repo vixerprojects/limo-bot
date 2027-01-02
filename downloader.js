@@ -10,18 +10,19 @@ const execFileAsync = promisify(execFile);
 const OBED_API = 'https://apis.obedtech.co.ke/api/v1';
 const MAX_BYTES = 45 * 1024 * 1024;
 const MIN_AUDIO_BYTES = 100 * 1024;
+const COMPRESS_AUDIO_ABOVE = 8 * 1024 * 1024; // 8MB ට වැඩි ලොකු files විතරක් compress කරනවා
 
 const MSG = {
-  searching: (q) => `🔎 *Searching...*\n━━━━━━━━━━━━━━━━\n📝 Query: _${q}_`,
-  downloadingVideo: (title) => `⬇️ *Downloading Video...*\n━━━━━━━━━━━━━━━━\n🎬 _${title}_`,
-  downloadingPhoto: (title) => `⬇️ *Fetching Photo...*\n━━━━━━━━━━━━━━━━\n🖼️ _${title}_`,
-  uploadingAudio: (title) => `⬆️ *Uploading Audio...*\n━━━━━━━━━━━━━━━━\n🎵 _${title}_`,
-  uploadingVideo: (title) => `⬆️ *Uploading Video...*\n━━━━━━━━━━━━━━━━\n📹 _${title}_`,
-  uploadingPhoto: (title) => `⬆️ *Uploading Photo...*\n━━━━━━━━━━━━━━━━\n🖼️ _${title}_`,
-  done: (title, icon) => `✅ *Completed!*\n━━━━━━━━━━━━━━━━\n${icon} _${title}_\n✨ Sent by *Limo Bot*`,
-  notFound: '❌ *Not Found*\n━━━━━━━━━━━━━━━━\nNo matching results found. Try another keyword or URL.',
-  tooLarge: (mb) => `⚠️ *File Too Large*\n━━━━━━━━━━━━━━━━\n📦 Size: *${mb} MB*\n🚫 Max allowed: *45 MB*`,
-  failed: (reason) => `❌ *Download Failed*\n━━━━━━━━━━━━━━━━\n_${reason}_`
+  searching: (q) => `🔎 *Searching...*\n━━━━━━━━━━━\n📝 Query: _${q}_`,
+  downloadingAudio: (title) => `⬇️ *Downloading Audio...*\n━━━━━━━━━━━\n🎵 _${title}_`,
+  downloadingVideo: (title) => `⬇️ *Downloading Video...*\n━━━━━━━━━━━\n🎬 _${title}_`,
+  downloadingPhoto: (title) => `⬇️ *Fetching Photo...*\n━━━━━━━━━━━\n🖼️ _${title}_`,
+  uploadingAudio: (title) => `⬆️ *Uploading Audio...*\n━━━━━━━━━━━━\n📹 _${title}_`,
+  uploadingPhoto: (title) => `⬆️ *Uploading Photo...*\n━━━━━━━━━━━\n🖼️ _${title}_`,
+  done: (title, icon) => `✅ *Completed!*\n━━━━━━━━━━━\n${icon} _${title}_\n✨ Sent by *Limo Bot*`,
+  notFound: '❌ *Not Found*\n━━━━━━━━━━━\nNo matching results found. Try another keyword or URL.',
+  tooLarge: (mb) => `⚠️ *File Too Large*\n━━━━━━━━━━━\n📦 Size: *${mb} MB*\n🚫 Max allowed: *45 MB*`,
+  failed: (reason) => `❌ *Download Failed*\n━━━━━━━━━━━\n_${reason}_`
 };
 
 function getYtDlpBin() {
@@ -45,6 +46,42 @@ function extractYouTubeId(str) {
 function safeFileName(title, ext) {
   const clean = String(title || 'media').replace(/[^\w\s.-]/gi, '').trim().slice(0, 60) || 'media';
   return `${clean}.${ext}`;
+}
+
+function getAudioMime(filePath) {
+  const ext = path.extname(filePath).toLowerCase().replace('.', '');
+  if (ext === 'm4a' || ext === 'mp4') return 'audio/mp4';
+  if (ext === 'ogg' || ext === 'opus') return 'audio/ogg; codecs=opus';
+  if (ext === 'webm') return 'audio/webm';
+  return 'audio/mpeg';
+}
+
+async function compressAudioBuffer(buffer, minBytes = COMPRESS_AUDIO_ABOVE) {
+  if (!buffer || buffer.length <= minBytes) return buffer;
+  const stamp = `${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const inFile = path.join(os.tmpdir(), `limo_a_in_${stamp}.mp3`);
+  const outFile = path.join(os.tmpdir(), `limo_a_out_${stamp}.mp3`);
+  try {
+    fs.writeFileSync(inFile, buffer);
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-threads', '1',            // CPU full lock වෙන එක නවත්වනවා
+      '-i', inFile,
+      '-vn',
+      '-ar', '24000',
+      '-ac', '2',
+      '-b:a', '64k',
+      '-compression_level', '9',  // libmp3lame fastest encoding
+      outFile
+    ], { timeout: 60000 });
+    const outBuf = fs.readFileSync(outFile);
+    return outBuf.length < buffer.length ? outBuf : buffer;
+  } catch {
+    return buffer;
+  } finally {
+    if (fs.existsSync(inFile)) fs.unlinkSync(inFile);
+    if (fs.existsSync(outFile)) fs.unlinkSync(outFile);
+  }
 }
 
 async function resolveYouTube(query) {
@@ -124,16 +161,18 @@ async function obedSpotifyAudio(query) {
 
 async function ytDlpAudio(url, outBase) {
   const bin = getYtDlpBin();
+  // ffmpeg transcoding නැතුව කෙලින්ම m4a / native audio download කරනවා
   await execFileAsync(bin, [
-    '-f', 'bestaudio/best',
-    '-x', '--audio-format', 'mp3',
-    '--audio-quality', '128K',
+    '-f', 'bestaudio[ext=m4a][abr<=96]/bestaudio[ext=m4a]/bestaudio',
     '--no-playlist',
-    '--max-filesize', '45M',
+    '--max-filesize', '15M',
     '-o', `${outBase}.%(ext)s`,
     url
   ], { timeout: 120000 });
-  return `${outBase}.mp3`;
+  const dir = path.dirname(outBase);
+  const prefix = `${path.basename(outBase)}.`;
+  const file = fs.readdirSync(dir).find((f) => f.startsWith(prefix));
+  return file ? path.join(dir, file) : null;
 }
 
 async function ytDlpVideo(url, outBase) {
@@ -171,7 +210,7 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
   if (!args) {
     return reply(
       `💡 *${label} Downloader*\n` +
-      `━━━━━━━━━━━━━━━━\n` +
+      `━━━━━━━━━━━\n` +
       `🎵 *.song* / *.play* / *.mp3* <name or YT link>\n` +
       `🎧 *.spotify* <song name>\n` +
       `🎬 *.video* / *.mp4* <name or YT link>\n` +
@@ -211,7 +250,7 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
       await updateStatus(MSG.uploadingPhoto(title));
       await sock.sendMessage(from, {
         image: buffer,
-        caption: `🖼️ *${title}*\n━━━━━━━━━━━━━━━━\n✨ Sent by *${label}*`
+        caption: `🖼️ *${title}*\n━━━━━━━━━━━\n✨ Sent by *${label}*`
       }, { quoted: msg });
       return updateStatus(MSG.done(title, '🖼️'));
     } catch (err) {
@@ -221,11 +260,13 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
 
   if (cmd === 'spotify') {
     try {
-      await updateStatus(MSG.uploadingAudio(args));
+      await updateStatus(MSG.downloadingAudio(args));
       const audio = await obedSpotifyAudio(args);
       if (!audio) return updateStatus(MSG.notFound);
+      const finalBuf = await compressAudioBuffer(audio.buffer);
+      await updateStatus(MSG.uploadingAudio(audio.title));
       await sock.sendMessage(from, {
-        audio: audio.buffer,
+        audio: finalBuf,
         mimetype: 'audio/mpeg',
         fileName: safeFileName(audio.title, 'mp3'),
         ptt: false
@@ -237,13 +278,15 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
   }
 
   if (cmd === 'song' || cmd === 'play' || cmd === 'mp3' || cmd === 'yta') {
-    await updateStatus(MSG.uploadingAudio(args));
+    await updateStatus(MSG.downloadingAudio(args));
 
     try {
       const apiAudio = await obedAudio(args);
       if (apiAudio) {
+        const finalBuf = await compressAudioBuffer(apiAudio.buffer);
+        await updateStatus(MSG.uploadingAudio(apiAudio.title));
         await sock.sendMessage(from, {
-          audio: apiAudio.buffer,
+          audio: finalBuf,
           mimetype: 'audio/mpeg',
           fileName: safeFileName(apiAudio.title, 'mp3'),
           ptt: false
@@ -265,10 +308,12 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
       }
       const size = fs.statSync(outFile).size;
       if (size > MAX_BYTES) return updateStatus(MSG.tooLarge((size / 1024 / 1024).toFixed(1)));
+      const ext = path.extname(outFile).replace('.', '') || 'm4a';
+      await updateStatus(MSG.uploadingAudio(info.title));
       await sock.sendMessage(from, {
-        audio: fs.readFileSync(outFile),
-        mimetype: 'audio/mpeg',
-        fileName: safeFileName(info.title, 'mp3'),
+        audio: { url: outFile },
+        mimetype: getAudioMime(outFile),
+        fileName: safeFileName(info.title, ext),
         ptt: false
       }, { quoted: msg });
       return updateStatus(MSG.done(info.title, '🎵'));
@@ -287,7 +332,7 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
   if (cmd === 'ytinfo') {
     return updateStatus(
       `ℹ️ *Media Details*\n` +
-      `━━━━━━━━━━━━━━━━\n` +
+      `━━━━━━━━━━━\n` +
       `🎬 *Title:* ${info.title}\n` +
       `👤 *Channel:* ${info.author}\n` +
       `⏱️ *Duration:* ${info.duration}\n` +
@@ -308,9 +353,9 @@ async function handleDownloadCommand({ sock, from, msg, reply, cmd, args, botNam
 
     await updateStatus(MSG.uploadingVideo(info.title));
     await sock.sendMessage(from, {
-      video: fs.readFileSync(outFile),
+      video: { url: outFile },
       mimetype: 'video/mp4',
-      caption: `🎬 *${info.title}*\n━━━━━━━━━━━━━━━━\n⏱️ ${info.duration}  |  👤 ${info.author}\n✨ Sent by *${label}*`
+      caption: `🎬 *${info.title}*\n━━━━━━━━━━━\n⏱️ ${info.duration}  |  👤 ${info.author}\n✨ Sent by *${label}*`
     }, { quoted: msg });
     return updateStatus(MSG.done(info.title, '🎬'));
   } catch (err) {
